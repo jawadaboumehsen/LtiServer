@@ -104,7 +104,15 @@ private fun expandHome(pathStr: String): String {
     }
 }
 
-/** Constant-time comparison, so the token cannot be guessed from how long a wrong one takes to be refused. */
+private fun watchdogAdmissionErrorCode(
+    watchdog: io.ltirom.server.engine.ClientWatchdog?,
+    defaultCode: String = "CLIENT_HEARTBEAT_REQUIRED",
+): String = when (watchdog?.admissionState) {
+    io.ltirom.server.engine.WatchdogAdmissionState.STOPPING -> "SERVER_STOPPING"
+    io.ltirom.server.engine.WatchdogAdmissionState.CANCELLING -> "CANCELLATION_IN_PROGRESS"
+    else -> defaultCode
+}
+
 private fun sameToken(given: String?, expected: String): Boolean =
     given != null && java.security.MessageDigest.isEqual(given.toByteArray(), expected.toByteArray())
 
@@ -188,11 +196,7 @@ public fun Application.configureRoutes(config: ServerConfiguration) {
                 if (ok) {
                     call.respond(HttpStatusCode.NoContent)
                 } else {
-                    val code = when (config.watchdog?.admissionState) {
-                        io.ltirom.server.engine.WatchdogAdmissionState.STOPPING -> "SERVER_STOPPING"
-                        io.ltirom.server.engine.WatchdogAdmissionState.CANCELLING -> "CANCELLATION_IN_PROGRESS"
-                        else -> "HEARTBEAT_REJECTED"
-                    }
+                    val code = watchdogAdmissionErrorCode(config.watchdog, "HEARTBEAT_REJECTED")
                     call.response.header("X-LtiRom-Error-Code", code)
                     call.respond(HttpStatusCode.Conflict, "Cannot record heartbeat: $code")
                 }
@@ -205,11 +209,7 @@ public fun Application.configureRoutes(config: ServerConfiguration) {
 
             post("/runs") {
                 if (config.watchdog != null && !config.watchdog.isAdmissionOpen) {
-                    val code = when (config.watchdog.admissionState) {
-                        io.ltirom.server.engine.WatchdogAdmissionState.STOPPING -> "SERVER_STOPPING"
-                        io.ltirom.server.engine.WatchdogAdmissionState.CANCELLING -> "CANCELLATION_IN_PROGRESS"
-                        else -> "CLIENT_HEARTBEAT_REQUIRED"
-                    }
+                    val code = watchdogAdmissionErrorCode(config.watchdog)
                     call.response.header("X-LtiRom-Error-Code", code)
                     call.respond(HttpStatusCode.ServiceUnavailable, "Command admission is closed; client heartbeat required")
                     return@post
@@ -283,11 +283,7 @@ public fun Application.configureRoutes(config: ServerConfiguration) {
 
             post("/tools/execute") {
                 if (config.watchdog != null && !config.watchdog.isAdmissionOpen) {
-                    val code = when (config.watchdog.admissionState) {
-                        io.ltirom.server.engine.WatchdogAdmissionState.STOPPING -> "SERVER_STOPPING"
-                        io.ltirom.server.engine.WatchdogAdmissionState.CANCELLING -> "CANCELLATION_IN_PROGRESS"
-                        else -> "CLIENT_HEARTBEAT_REQUIRED"
-                    }
+                    val code = watchdogAdmissionErrorCode(config.watchdog)
                     call.response.header("X-LtiRom-Error-Code", code)
                     call.respond(HttpStatusCode.ServiceUnavailable, "Command admission is closed; client heartbeat required")
                     return@post
@@ -353,11 +349,7 @@ public fun Application.configureRoutes(config: ServerConfiguration) {
 
             webSocket("/tools/stream") {
                 if (config.watchdog != null && !config.watchdog.isAdmissionOpen) {
-                    val reasonText = when (config.watchdog.admissionState) {
-                        io.ltirom.server.engine.WatchdogAdmissionState.STOPPING -> "SERVER_STOPPING"
-                        io.ltirom.server.engine.WatchdogAdmissionState.CANCELLING -> "CANCELLATION_IN_PROGRESS"
-                        else -> "CLIENT_HEARTBEAT_REQUIRED"
-                    }
+                    val reasonText = watchdogAdmissionErrorCode(config.watchdog)
                     close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, reasonText))
                     return@webSocket
                 }
