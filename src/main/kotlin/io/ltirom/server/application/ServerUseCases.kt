@@ -9,6 +9,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
+internal fun validateToolAndWorkingDir(
+    resolver: ToolResolverPort,
+    request: ToolExecutionRequest,
+): Result<File> {
+    if (resolver.resolve(request.toolId) == null) {
+        return Result.failure(IllegalArgumentException("Tool '${request.toolId}' not found or not executable"))
+    }
+    val workingDir = request.workingDirectory?.let(::File)
+    if (workingDir == null || !workingDir.isAbsolute || !workingDir.isDirectory) {
+        return Result.failure(IllegalArgumentException("working directory missing"))
+    }
+    return Result.success(workingDir)
+}
+
 /**
  * Application Use Case: Orchestrates the lookup and execution of a tool command.
  */
@@ -20,20 +34,11 @@ public class ExecuteToolUseCase(
         request: ToolExecutionRequest,
         executionId: String? = null
     ): ToolExecutionResponse {
-        val resolved = resolver.resolve(request.toolId)
-            ?: return ToolExecutionResponse(
-                exitCode = -1,
-                stdout = "",
-                stderr = "Tool '${request.toolId}' not found or not executable",
-                durationMs = 0L
-            )
-
-        val workingDir = request.workingDirectory?.let { File(it) }
-        if (workingDir == null || !workingDir.isAbsolute || !workingDir.isDirectory) {
+        val workingDir = validateToolAndWorkingDir(resolver, request).getOrElse { error ->
             return ToolExecutionResponse(
                 exitCode = -1,
                 stdout = "",
-                stderr = "working directory missing",
+                stderr = error.message.orEmpty(),
                 durationMs = 0L
             )
         }
@@ -80,17 +85,11 @@ public class StreamToolUseCase(
         executionId: String? = null,
         emitEvent: suspend (StreamEvent) -> Unit
     ) {
-        val resolved = resolver.resolve(request.toolId)
-        if (resolved == null) {
-            emitEvent(StreamEvent.OutputChunk("Tool '${request.toolId}' not found or not executable", isError = true))
-            emitEvent(StreamEvent.ExecutionFinished(exitCode = -1, durationMs = 0L, summary = "Tool not found"))
-            return
-        }
-
-        val workingDir = request.workingDirectory?.let { File(it) }
-        if (workingDir == null || !workingDir.isAbsolute || !workingDir.isDirectory) {
-            emitEvent(StreamEvent.OutputChunk("working directory missing", isError = true))
-            emitEvent(StreamEvent.ExecutionFinished(exitCode = -1, durationMs = 0L, summary = "working directory missing"))
+        val workingDir = validateToolAndWorkingDir(resolver, request).getOrElse { error ->
+            val msg = error.message.orEmpty()
+            val summary = if (msg == "working directory missing") msg else "Tool not found"
+            emitEvent(StreamEvent.OutputChunk(msg, isError = true))
+            emitEvent(StreamEvent.ExecutionFinished(exitCode = -1, durationMs = 0L, summary = summary))
             return
         }
 

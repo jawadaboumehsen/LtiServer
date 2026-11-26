@@ -10,7 +10,13 @@ public enum class RunStatusValue {
     CANCELLED,
     COMPLETED,
     FAILED,
-    INTERRUPTED
+    INTERRUPTED;
+
+    public val isTerminal: Boolean
+        get() = this == COMPLETED || this == FAILED || this == CANCELLED || this == INTERRUPTED
+
+    public val isActive: Boolean
+        get() = !isTerminal
 }
 
 @Serializable

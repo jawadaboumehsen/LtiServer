@@ -286,32 +286,21 @@ public class ExecutionSessionManager(
 
     public fun listSessions(): List<SessionSummary> = sessions.values.map { it.toSummary() }
 
-    public fun cleanupOldSessions(maxAgeMs: Long = 3600_000L) {
-        val cutoff = System.currentTimeMillis() - maxAgeMs
-        sessions.entries.removeIf { (_, session) ->
-            session.status.value != SessionStatus.RUNNING && session.startTimeEpochMs < cutoff
-        }
+    public fun cleanupOldSessions(maxAgeMs: Long = RETAIN_FINISHED_MS) {
+        evictExpiredSessions(cutoffMs = System.currentTimeMillis() - maxAgeMs)
         journalStore.pruneOldRuns()
     }
 
-    public fun findIdempotentRun(key: String, ttlMs: Long = 600_000L): RunHandle? {
+    public fun findIdempotentRun(key: String, ttlMs: Long = IDEMPOTENCY_WINDOW_MS): RunHandle? {
         val entry = idempotencyMap[key] ?: return null
         val now = System.currentTimeMillis()
         return if (now - entry.second < ttlMs) entry.first else null
     }
 
-    public fun findConflictingRun(workspaceLock: String): ServerRun? {
-        return runs.values.find {
-            it.workspaceLock == workspaceLock &&
-            (it.status == RunStatusValue.QUEUED || it.status == RunStatusValue.RUNNING || it.status == RunStatusValue.CANCELLING)
-        }
-    }
+    public fun findConflictingRun(workspaceLock: String): ServerRun? =
+        runs.values.find { it.workspaceLock == workspaceLock && it.status.isActive }
 
-    public fun activeRuns(): List<ServerRun> {
-        return runs.values.filter {
-            it.status == RunStatusValue.QUEUED || it.status == RunStatusValue.RUNNING || it.status == RunStatusValue.CANCELLING
-        }
-    }
+    public fun activeRuns(): List<ServerRun> = runs.values.filter { it.status.isActive }
 
     /**
      * Saves the run, then makes it visible. If saving fails nothing is registered, so no queued run without a
@@ -368,7 +357,7 @@ public class ExecutionSessionManager(
      */
     public fun pruneFinished(now: Long = System.currentTimeMillis()) {
         val finished = runs.values
-            .filter { it.status in FINISHED }
+            .filter { it.status.isTerminal }
             .sortedByDescending { it.endedAtEpochMs ?: it.startedAtEpochMs }
         for (run in finished.drop(MAX_RETAINED_RUNS)) {
             if (now - (run.endedAtEpochMs ?: run.startedAtEpochMs) > RETAIN_FINISHED_MS) {
@@ -376,10 +365,14 @@ public class ExecutionSessionManager(
                 sessions.remove(run.runId)
             }
         }
-        sessions.entries.removeIf { (_, session) ->
-            session.status.value != SessionStatus.RUNNING && now - session.startTimeEpochMs > RETAIN_FINISHED_MS
-        }
+        evictExpiredSessions(cutoffMs = now - RETAIN_FINISHED_MS)
         idempotencyMap.entries.removeIf { (_, entry) -> now - entry.second > IDEMPOTENCY_WINDOW_MS }
+    }
+
+    private fun evictExpiredSessions(cutoffMs: Long) {
+        sessions.entries.removeIf { (_, session) ->
+            session.status.value != SessionStatus.RUNNING && session.startTimeEpochMs < cutoffMs
+        }
     }
 
     private companion object {
@@ -388,12 +381,6 @@ public class ExecutionSessionManager(
         const val MAX_RETAINED_RUNS = 200
         const val RETAIN_FINISHED_MS = 3_600_000L
         const val IDEMPOTENCY_WINDOW_MS = 600_000L
-        val FINISHED = setOf(
-            RunStatusValue.COMPLETED,
-            RunStatusValue.FAILED,
-            RunStatusValue.CANCELLED,
-            RunStatusValue.INTERRUPTED,
-        )
     }
 
     /**
@@ -450,7 +437,7 @@ public class ExecutionSessionManager(
      */
     public fun getRun(runId: String): ServerRun? = runs[runId] ?: runId.takeIf { SAFE_RUN_ID.matches(it) }
         ?.let(journalStore::loadRun)
-        ?.takeIf { it.status in FINISHED }
+        ?.takeIf { it.status.isTerminal }
         ?.let(::restoredRun)
 
     public fun listRuns(workspaceLock: String? = null): List<RunStatus> {

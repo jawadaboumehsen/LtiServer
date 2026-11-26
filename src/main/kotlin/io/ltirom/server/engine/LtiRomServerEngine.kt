@@ -350,7 +350,7 @@ public class DefaultServerEngine(
         summary: String = ""
     ): Boolean = synchronized(admissionLock) {
         val run = sessionManager.getRun(runId) ?: return false
-        if (run.status in TERMINAL_RUN_STATUSES) return false
+        if (run.status.isTerminal) return false
         val durationMs = (System.currentTimeMillis() - run.startedAtEpochMs).coerceAtLeast(0L)
         sessionManager.updateRunStatus(
             runId = runId,
@@ -378,7 +378,7 @@ public class DefaultServerEngine(
 
     override fun attachRun(runId: String, fromSeq: Long): Flow<SequencedStreamEvent>? {
         val run = sessionManager.getRun(runId) ?: return null
-        if (run.status in TERMINAL_RUN_STATUSES) {
+        if (run.status.isTerminal) {
             return run.session.replayFlow(fromSeq)
         }
         return run.session.attach(fromSeq)
@@ -390,12 +390,6 @@ public class DefaultServerEngine(
         const val ADOPTED_GRACE_SECONDS = 5L
         const val ADOPTED_POLL_MS = 200L
         const val MS_PER_SECOND = 1_000L
-        val TERMINAL_RUN_STATUSES = setOf(
-            RunStatusValue.COMPLETED,
-            RunStatusValue.FAILED,
-            RunStatusValue.CANCELLED,
-            RunStatusValue.INTERRUPTED,
-        )
     }
 
     override fun cancelRun(runId: String, signal: String): RunCancelResponse {
@@ -404,7 +398,7 @@ public class DefaultServerEngine(
                 ?: return RunCancelResponse(accepted = false, status = RunStatusValue.FAILED, message = "Run not found")
 
             val hasSurvivors = (processRunner as? ProcessCancellationPort)?.getSurvivors(runId)?.isNotEmpty() == true
-            if (run.status in TERMINAL_RUN_STATUSES && !hasSurvivors) {
+            if (run.status.isTerminal && !hasSurvivors) {
                 return RunCancelResponse(accepted = false, status = run.status, message = "Run is already terminal")
             }
 

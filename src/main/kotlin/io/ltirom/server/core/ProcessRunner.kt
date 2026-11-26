@@ -9,211 +9,16 @@ import java.io.File
 import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
+import kotlin.system.measureTimeMillis
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
-import kotlin.system.measureTimeMillis
-
-public class LinuxToolResolver(
-    private val toolsBinDir: File = File(System.getProperty("user.home"), "LtiRomTools/bin"),
-    private val fallbackDirs: List<File> = listOf(
-        File(System.getProperty("user.home"), ".local/bin"),
-        File(System.getProperty("user.home"), "Android/Sdk/platform-tools"),
-        File("/opt/ltirom/bin"),
-        File("/usr/local/bin"),
-        File("/usr/bin"),
-        File("/usr/sbin"),
-        File("/sbin"),
-        File("/home/linuxbrew/.linuxbrew/bin")
-    ),
-    searchPath: String = System.getenv("PATH").orEmpty(),
-) : ToolResolverPort {
-    public val knownTools: Set<String> = setOf(
-        "aapt2", "adb", "apktool", "append2simg", "avbtool", "dump.erofs", "e2fsdroid",
-        "erofsfuse", "ext2simg", "fastboot", "fec", "fsck.erofs", "gh", "img2sdat",
-        "img2simg", "lpadd", "lpdump", "lpflash", "lpmake", "lpunpack", "make_f2fs",
-        "mkbootfs", "mkbootimg", "mkdtboimg", "mke2fs", "mkf2fsuserimg", "mkfs.erofs",
-        "mkuserimg_mke2fs", "payload-dumper-go", "repack_bootimg", "signapk", "simg2img",
-        "sload_f2fs", "unpack_bootimg", "zipalign"
-    )
-
-    private fun isUsableToolFile(file: File): Boolean {
-        if (!file.isFile) return false
-        if (file.name.endsWith(".jar") || file.name.endsWith(".py")) {
-            return file.canRead()
-        }
-        return file.canExecute()
-    }
-
-    override fun resolve(toolName: String): File? {
-        // A full path names the file itself. File(dir, "/abs") appends instead of replacing, so without this
-        // every probe of a binary by its path came back "not found" while the binary ran fine.
-        File(toolName).takeIf { it.isAbsolute }?.let { return it.takeIf { f -> isUsableToolFile(f) } }
-        val direct = File(toolsBinDir, toolName)
-        if (isUsableToolFile(direct)) return direct
-
-        for (dir in fallbackDirs) {
-            val f = File(dir, toolName)
-            if (isUsableToolFile(f)) return f
-        }
-
-        for (dir in pathDirs) {
-            val f = File(dir, toolName)
-            if (isUsableToolFile(f)) return f
-        }
-
-        return null
-    }
-
-    /**
-     * PATH without WSL's Windows interop entries (`/mnt/c/...`, appended from the Windows PATH): every
-     * lookup there crosses the 9P bridge (dozens of folders, ~1 s per health check for 35 tools), and no
-     * Linux tool lives there.
-     */
-    private val pathDirs: List<File> = searchPath.split(':')
-        .filter { it.isNotBlank() && !isWindowsInteropDir(it) }
-        .map(::File)
-
-    public companion object {
-        private val WINDOWS_DRIVE_MOUNT = Regex("^/mnt/[A-Za-z](/.*)?$")
-
-        public fun isWindowsInteropDir(dir: String): Boolean = WINDOWS_DRIVE_MOUNT.matches(dir)
-    }
-
-    override fun listAvailableTools(): Map<String, Boolean> {
-        return knownTools.associateWith { resolve(it) != null }
-    }
-
-    override fun resolveSource(toolName: String): String? {
-        val direct = File(toolsBinDir, toolName)
-        if (direct.isFile && direct.canExecute()) return "PINNED"
-        if (resolve(toolName) != null) return "SYSTEM_PATH"
-        return null
-    }
-}
-
-/** Captured output of one stream: bounded in memory, readable at any moment, honest about what was cut. */
-internal class BoundedCapture(private val maxChars: Int) {
-    private val buffer = StringBuilder()
-    private var truncated = false
-
-    @Synchronized
-    fun add(line: String) {
-        if (truncated) return
-        val room = maxChars - buffer.length
-        if (line.length + 1 <= room) {
-            buffer.append(line).append('\n')
-        } else {
-            if (room > 0) buffer.append(line, 0, minOf(room, line.length))
-            truncated = true
-        }
-    }
-
-    @Synchronized
-    fun text(drainedFully: Boolean = true): String = buffer.toString().trimEnd() +
-        (if (truncated) "\n[output truncated at $maxChars characters]" else "") +
-        (if (!drainedFully) "\n[output still being read when the command ended; the end may be missing]" else "")
-}
-
-private const val MAX_CAPTURE_CHARS = 10 * 1024 * 1024
-private const val MAX_LINE_CHARS = 1024 * 1024
 
 /**
- * Lines as [java.io.BufferedReader.readLine] sees them (\n, \r and \r\n end one), except that a line longer
- * than [maxLine] is handed over in pieces: a process printing gigabytes without a newline can no longer
- * allocate them all before anything checks a limit. Inline, so [action] may suspend.
+ * Executes, supervises, streams, and reliably cancels Linux child processes and their
+ * process trees/descendants.
  */
-internal inline fun java.io.Reader.forEachBoundedLine(maxLine: Int = MAX_LINE_CHARS, action: (String) -> Unit) {
-    val line = StringBuilder()
-    val chunk = CharArray(8192)
-    var afterCarriageReturn = false
-    while (true) {
-        val count = read(chunk)
-        if (count < 0) break
-        for (i in 0 until count) {
-            val c = chunk[i]
-            var emit = false
-            when (c) {
-                '\r' -> { emit = true; afterCarriageReturn = true }
-                '\n' -> { emit = !afterCarriageReturn; afterCarriageReturn = false }
-                else -> { afterCarriageReturn = false; line.append(c); emit = line.length >= maxLine }
-            }
-            if (emit) {
-                action(line.toString())
-                line.setLength(0)
-            }
-        }
-    }
-    if (line.isNotEmpty()) action(line.toString())
-}
-
-/**
- * Reads a process's output until the process has exited and everything it wrote is drained - not until the pipe
- * reaches end-of-file. A child the command left running on purpose inherits the pipe and keeps it open for as long
- * as it lives; waiting for end-of-file then made a finished command (and its run) wait for that child.
- */
-internal class PollingInputStream(
-    private val source: java.io.InputStream,
-    private val processAlive: () -> Boolean,
-) : java.io.InputStream() {
-    override fun read(): Int {
-        val one = ByteArray(1)
-        return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and BYTE_MASK
-    }
-
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        if (length == 0) return 0
-        while (true) {
-            val available = source.available()
-            if (available > 0) return source.read(buffer, offset, minOf(length, available))
-            // Exited and nothing left to read (checked again after the exit, so a last write is not missed).
-            if (!processAlive() && source.available() == 0) return -1
-            Thread.sleep(POLL_INTERVAL_MS)
-        }
-    }
-
-    override fun available(): Int = source.available()
-
-    override fun close() = source.close()
-
-    private companion object {
-        const val POLL_INTERVAL_MS = 10L
-        const val BYTE_MASK = 0xFF
-    }
-}
-
-/** A leftover process, identified by pid *and* start time: a pid alone can later belong to someone else. */
-internal data class Survivor(val pid: Long, val startedAtMs: Long?) {
-    /** The live process this record names, or null if it is gone or the pid now belongs to another process. */
-    fun handle(): ProcessHandle? = ProcessHandle.of(pid).orElse(null)?.takeIf { candidate ->
-        val actual = candidate.info().startInstant().map { it.toEpochMilli() }.orElse(null)
-        startedAtMs == null || actual == null || kotlin.math.abs(actual - startedAtMs) <= START_TOLERANCE_MS
-    }
-}
-
-private const val START_TOLERANCE_MS = 2_000L
-
-/**
- * Signals the process group [pgid]. The `--` is required: procps-ng 4 `kill -TERM -<pid>` fails its target yet still
- * signals unrelated processes, which took the build service and every other process of the user down with a cancel.
- */
-internal fun groupKillCommand(signal: String, pgid: Long): List<String> = listOf("kill", "-$signal", "--", "-$pgid")
-
-/** Adds the live members of the session/group led by [rootPid] (other than [rootPid] itself) to [into]. */
-private fun addGroupMembers(rootPid: Long, into: MutableSet<ProcessHandle>) {
-    listOf("-s", "-g").forEach { flag ->
-        runCatching {
-            val pgrepProc = ProcessBuilder("pgrep", flag, rootPid.toString()).start()
-            val pids = pgrepProc.inputStream.bufferedReader().readLines().mapNotNull { it.trim().toLongOrNull() }
-            pgrepProc.waitFor(500, TimeUnit.MILLISECONDS)
-            pids.filter { it != rootPid }.forEach { ProcessHandle.of(it).ifPresent(into::add) }
-        }
-    }
-}
-
-internal fun survivorOf(pid: Long): Survivor =
-    Survivor(pid, ProcessHandle.of(pid).orElse(null)?.info()?.startInstant()?.map { it.toEpochMilli() }?.orElse(null))
-
 public class LinuxProcessRunner(
     private val resolver: ToolResolverPort,
     private val limits: io.ltirom.server.domain.model.ProcessResourceLimits = io.ltirom.server.domain.model.ProcessResourceLimits()
@@ -226,6 +31,8 @@ public class LinuxProcessRunner(
     private val processSurvivors = ConcurrentHashMap<String, List<Survivor>>()
     private val cancelledExecutionIds = ConcurrentHashMap.newKeySet<String>()
 
+    private data class SpawnedProcess(val process: Process, val key: String)
+
     override suspend fun runProcess(
         toolName: String,
         arguments: List<String>,
@@ -236,108 +43,35 @@ public class LinuxProcessRunner(
         onOutput: ((stdoutLine: String, stderrLine: String) -> Unit)?,
         executionId: String?
     ): ProcessExecutionResult {
-        if (executionId != null && executionId in cancelledExecutionIds) {
-            cancelledExecutionIds.remove(executionId)
-            throw CancellationException("Execution '$executionId' was cancelled before process creation")
-        }
-        val resolved = resolver.resolve(toolName)
-            ?: throw IllegalArgumentException("Tool '$toolName' not found or not executable in tools directory or PATH")
-
-        val baseCmd = when {
-            resolved.name.endsWith(".jar") -> listOf("java", "-jar", resolved.absolutePath) + arguments
-            resolved.name.endsWith(".py") -> listOf("python3", resolved.absolutePath) + arguments
-            else -> listOf(resolved.absolutePath) + arguments
-        }
-        val cmd = limits.wrapCommand(baseCmd)
-
-        require(workingDir.isAbsolute && workingDir.isDirectory) { "working directory missing" }
-
-        val pb = ProcessBuilder(cmd)
-        pb.directory(workingDir)
-        pb.environment().putAll(environment)
+        val pb = buildProcess(toolName, arguments, workingDir, environment)
 
         var stdout = ""
         var stderr = ""
         var exitCode = -1
         val knownDescendants = ConcurrentHashMap.newKeySet<ProcessHandle>()
-        var regKey: String? = null
         var finalSurvivors: List<Long> = emptyList()
 
         val durationMs = measureTimeMillis {
             coroutineScope {
-                var spawnedProcess: Process? = null
-                try {
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        val p = pb.start()
-                        spawnedProcess = p
-                        val key = executionId ?: "exec-${p.pid()}"
-                        regKey = key
-                        trackedDescendants[p] = knownDescendants
-                        activeProcesses[key] = p
-                    }
-                } catch (ce: CancellationException) {
-                    spawnedProcess?.let { p ->
-                        val survivors = cleanupProcessSuspend(p, knownDescendants)
-                        regKey?.let { key ->
-                            if (survivors.isEmpty()) {
-                                activeProcesses.remove(key)
-                                processSurvivors.remove(key)
-                            } else {
-                                processSurvivors[key] = survivors.map(::survivorOf)
-                            }
-                        }
-                    }
-                    throw ce
-                }
-                val p = spawnedProcess!!
-
-                if (executionId != null && executionId in cancelledExecutionIds || !coroutineContext.isActive) {
-                    val survivors = cleanupProcessSuspend(p, knownDescendants)
-                    if (survivors.isEmpty()) {
-                        activeProcesses.remove(regKey!!)
-                        processSurvivors.remove(regKey!!)
-                    } else {
-                        processSurvivors[regKey!!] = survivors.map(::survivorOf)
-                    }
-                    if (executionId != null) cancelledExecutionIds.remove(executionId)
-                    throw CancellationException("Execution '$executionId' was cancelled during process spawn")
-                }
-
-                val watcher = launch(Dispatchers.IO) {
-                    while (p.isAlive) {
-                        p.descendants().forEach(knownDescendants::add)
-                        delay(50)
-                    }
-                }
+                val (p, key) = spawnAndRegister(pb, executionId, knownDescendants)
+                val watcher = launchDescendantWatcher(p, knownDescendants)
 
                 val stdoutCapture = BoundedCapture(MAX_CAPTURE_CHARS)
                 val stderrCapture = BoundedCapture(MAX_CAPTURE_CHARS)
-                val stdoutDeferred = launch(Dispatchers.IO) {
-                    runCatching {
-                        InputStreamReader(PollingInputStream(p.inputStream) { p.isAlive }, Charsets.UTF_8).forEachBoundedLine { line ->
-                            stdoutCapture.add(line)
-                            onOutput?.invoke(line, "")
-                        }
-                    }
+                val stdoutDeferred = launchStreamReader(p, p.inputStream) { line ->
+                    stdoutCapture.add(line)
+                    onOutput?.invoke(line, "")
                 }
-
-                val stderrDeferred = launch(Dispatchers.IO) {
-                    runCatching {
-                        InputStreamReader(PollingInputStream(p.errorStream) { p.isAlive }, Charsets.UTF_8).forEachBoundedLine { line ->
-                            stderrCapture.add(line)
-                            onOutput?.invoke("", line)
-                        }
-                    }
+                val stderrDeferred = launchStreamReader(p, p.errorStream) { line ->
+                    stderrCapture.add(line)
+                    onOutput?.invoke("", line)
                 }
-
                 val stdinJob = feedStdin(p, stdinText)
 
                 var timedOut = false
                 try {
                     runWithOptionalTimeout(timeoutMs) {
-                        while (p.isAlive) {
-                            delay(20)
-                        }
+                        while (p.isAlive) delay(20)
                     }
                     exitCode = p.exitValue()
                     // Whatever was read before a slow drain gave up is kept, with a note saying so.
@@ -347,7 +81,7 @@ public class LinuxProcessRunner(
                     } != null
                     stdout = stdoutCapture.text(drained)
                     stderr = stderrCapture.text(drained)
-                } catch (e: TimeoutCancellationException) {
+                } catch (_: TimeoutCancellationException) {
                     timedOut = true
                 } catch (ce: CancellationException) {
                     throw ce
@@ -365,18 +99,9 @@ public class LinuxProcessRunner(
                         toolName = toolName,
                         killStrays = exitCode != 0,
                     )
-                    if (finalSurvivors.isEmpty()) {
-                        activeProcesses.remove(regKey!!)
-                        processSurvivors.remove(regKey!!)
-                    } else {
-                        processSurvivors[regKey!!] = finalSurvivors.map(::survivorOf)
-                    }
-                    if (executionId != null) {
-                        cancelledExecutionIds.remove(executionId)
-                    }
-                    if (timedOut) {
-                        throw IllegalStateException("Tool '$toolName' timed out after $timeoutMs ms")
-                    }
+                    recordSurvivors(key, finalSurvivors)
+                    if (executionId != null) cancelledExecutionIds.remove(executionId)
+                    if (timedOut) throw IllegalStateException("Tool '$toolName' timed out after $timeoutMs ms")
                 }
             }
         }
@@ -399,10 +124,72 @@ public class LinuxProcessRunner(
         timeoutMs: Long,
         executionId: String?
     ): Flow<ProcessOutputChunk> = channelFlow {
-        if (executionId != null && executionId in cancelledExecutionIds) {
-            cancelledExecutionIds.remove(executionId)
-            throw CancellationException("Execution '$executionId' was cancelled before process creation")
+        val pb = buildProcess(toolName, arguments, workingDir, environment)
+        val knownDescendants = ConcurrentHashMap.newKeySet<ProcessHandle>()
+        val (p, key) = spawnAndRegister(pb, executionId, knownDescendants)
+        val startTime = System.currentTimeMillis()
+
+        var watcher: Job? = null
+        var stdinJob: Job? = null
+        var stdoutJob: Job? = null
+        var stderrJob: Job? = null
+        var timedOut = false
+        var completedExitCode: Int? = null
+        var executionDurationMs: Long? = null
+        // The process is registered, so everything from here on, the Started event included, is inside the cleanup:
+        // a cancellation while that event is being delivered must still stop the command.
+        try {
+            val startedAt = p.toHandle().info().startInstant().map { it.toEpochMilli() }.orElse(null)
+            send(ProcessOutputChunk.Started(p.pid(), startedAt))
+
+            watcher = launchDescendantWatcher(p, knownDescendants)
+            stdinJob = feedStdin(p, stdinText)
+            stdoutJob = launchStreamReader(p, p.inputStream) { line -> send(ProcessOutputChunk.Stdout(line)) }
+            stderrJob = launchStreamReader(p, p.errorStream) { line -> send(ProcessOutputChunk.Stderr(line)) }
+
+            runWithOptionalTimeout(timeoutMs) {
+                while (p.isAlive) delay(20)
+            }
+            val exitCode = p.exitValue()
+            withTimeoutOrNull(15_000L) {
+                stdoutJob.join()
+                stderrJob.join()
+            }
+            completedExitCode = exitCode
+            executionDurationMs = System.currentTimeMillis() - startTime
+        } catch (_: TimeoutCancellationException) {
+            timedOut = true
+        } catch (ce: CancellationException) {
+            throw ce
+        } finally {
+            val wasCancelled = executionId != null && cancelledExecutionIds.contains(executionId)
+            val shouldKill = timedOut || wasCancelled || completedExitCode == null
+            val survivorsOnExit = cleanupProcessSuspend(
+                process = p,
+                knownDescendants = knownDescendants,
+                watcherJob = watcher,
+                stdoutJob = stdoutJob,
+                stderrJob = stderrJob,
+                stdinJob = stdinJob,
+                killDescendants = shouldKill,
+                toolName = toolName,
+                killStrays = completedExitCode != 0,
+            )
+            recordSurvivors(key, survivorsOnExit)
+            if (executionId != null) cancelledExecutionIds.remove(executionId)
+            if (completedExitCode != null && executionDurationMs != null && !timedOut) {
+                send(ProcessOutputChunk.Exit(completedExitCode, executionDurationMs))
+            }
+            if (timedOut) throw IllegalStateException("Tool '$toolName' timed out after $timeoutMs ms")
         }
+    }
+
+    private fun buildProcess(
+        toolName: String,
+        arguments: List<String>,
+        workingDir: File,
+        environment: Map<String, String>,
+    ): ProcessBuilder {
         val resolved = resolver.resolve(toolName)
             ?: throw IllegalArgumentException("Tool '$toolName' not found or not executable in tools directory or PATH")
 
@@ -415,13 +202,24 @@ public class LinuxProcessRunner(
 
         require(workingDir.isAbsolute && workingDir.isDirectory) { "working directory missing" }
 
-        val pb = ProcessBuilder(cmd)
-        pb.directory(workingDir)
-        pb.environment().putAll(environment)
+        return ProcessBuilder(cmd).apply {
+            directory(workingDir)
+            environment().putAll(environment)
+        }
+    }
+
+    private suspend fun spawnAndRegister(
+        pb: ProcessBuilder,
+        executionId: String?,
+        knownDescendants: MutableSet<ProcessHandle>,
+    ): SpawnedProcess {
+        if (executionId != null && executionId in cancelledExecutionIds) {
+            cancelledExecutionIds.remove(executionId)
+            throw CancellationException("Execution '$executionId' was cancelled before process creation")
+        }
 
         var spawnedProcess: Process? = null
         var regKey: String? = null
-        val knownDescendants = ConcurrentHashMap.newKeySet<ProcessHandle>()
         try {
             withContext(NonCancellable + Dispatchers.IO) {
                 val p = pb.start()
@@ -434,118 +232,50 @@ public class LinuxProcessRunner(
         } catch (ce: CancellationException) {
             spawnedProcess?.let { p ->
                 val survivors = cleanupProcessSuspend(p, knownDescendants)
-                regKey?.let { key ->
-                    if (survivors.isEmpty()) {
-                        activeProcesses.remove(key)
-                        processSurvivors.remove(key)
-                    } else {
-                        processSurvivors[key] = survivors.map(::survivorOf)
-                    }
-                }
+                regKey?.let { key -> recordSurvivors(key, survivors) }
             }
             throw ce
         }
+
         val p = spawnedProcess!!
         val key = regKey!!
-
-        val startTime = System.currentTimeMillis()
-
-        if (executionId != null && executionId in cancelledExecutionIds || !coroutineContext.isActive) {
+        if ((executionId != null && executionId in cancelledExecutionIds) || !coroutineContext.isActive) {
             val survivors = cleanupProcessSuspend(p, knownDescendants)
-            if (survivors.isEmpty()) {
-                activeProcesses.remove(key)
-                processSurvivors.remove(key)
-            } else {
-                processSurvivors[key] = survivors.map(::survivorOf)
-            }
+            recordSurvivors(key, survivors)
             if (executionId != null) cancelledExecutionIds.remove(executionId)
             throw CancellationException("Execution '$executionId' was cancelled during process spawn")
         }
+        return SpawnedProcess(p, key)
+    }
 
-        var watcher: Job? = null
-        var stdinJob: Job? = null
-        var stdoutJob: Job? = null
-        var stderrJob: Job? = null
-        var timedOut = false
-        var survivorsOnExit: List<Long> = emptyList()
-        var completedExitCode: Int? = null
-        var executionDurationMs: Long? = null
-        // The process is registered, so everything from here on, the Started event included, is inside the cleanup:
-        // a cancellation while that event is being delivered must still stop the command.
-        try {
-            val startedAt = p.toHandle().info().startInstant().map { it.toEpochMilli() }.orElse(null)
-            send(ProcessOutputChunk.Started(p.pid(), startedAt))
+    private fun CoroutineScope.launchDescendantWatcher(
+        p: Process,
+        knownDescendants: MutableSet<ProcessHandle>,
+    ): Job = launch(Dispatchers.IO) {
+        while (p.isAlive) {
+            p.descendants().forEach(knownDescendants::add)
+            delay(50)
+        }
+    }
 
-            watcher = launch(Dispatchers.IO) {
-                while (p.isAlive) {
-                    p.descendants().forEach(knownDescendants::add)
-                    delay(50)
-                }
+    private fun CoroutineScope.launchStreamReader(
+        p: Process,
+        stream: java.io.InputStream,
+        onLine: suspend (String) -> Unit,
+    ): Job = launch(Dispatchers.IO) {
+        runCatching {
+            InputStreamReader(PollingInputStream(stream) { p.isAlive }, Charsets.UTF_8).forEachBoundedLine { line ->
+                onLine(line)
             }
+        }
+    }
 
-            stdinJob = feedStdin(p, stdinText)
-
-            stdoutJob = launch(Dispatchers.IO) {
-                runCatching {
-                    InputStreamReader(PollingInputStream(p.inputStream) { p.isAlive }, Charsets.UTF_8).forEachBoundedLine { line ->
-                        send(ProcessOutputChunk.Stdout(line))
-                    }
-                }
-            }
-
-            stderrJob = launch(Dispatchers.IO) {
-                runCatching {
-                    InputStreamReader(PollingInputStream(p.errorStream) { p.isAlive }, Charsets.UTF_8).forEachBoundedLine { line ->
-                        send(ProcessOutputChunk.Stderr(line))
-                    }
-                }
-            }
-
-            runWithOptionalTimeout(timeoutMs) {
-                while (p.isAlive) {
-                    delay(20)
-                }
-            }
-            val exitCode = p.exitValue()
-            withTimeoutOrNull(15_000L) {
-                stdoutJob?.join()
-                stderrJob?.join()
-            }
-            completedExitCode = exitCode
-            executionDurationMs = System.currentTimeMillis() - startTime
-        } catch (e: TimeoutCancellationException) {
-            timedOut = true
-        } catch (ce: CancellationException) {
-            throw ce
-        } finally {
-            val wasCancelled = executionId != null && cancelledExecutionIds.contains(executionId)
-            val shouldKill = timedOut || wasCancelled || completedExitCode == null
-            survivorsOnExit = cleanupProcessSuspend(
-                process = p,
-                knownDescendants = knownDescendants,
-                watcherJob = watcher,
-                stdoutJob = stdoutJob,
-                stderrJob = stderrJob,
-                stdinJob = stdinJob,
-                killDescendants = shouldKill,
-                toolName = toolName,
-                killStrays = completedExitCode != 0,
-            )
-            if (survivorsOnExit.isEmpty()) {
-                activeProcesses.remove(key)
-                processSurvivors.remove(key)
-            } else {
-                processSurvivors[key] = survivorsOnExit.map(::survivorOf)
-            }
-            if (executionId != null) {
-                cancelledExecutionIds.remove(executionId)
-            }
-            if (completedExitCode != null && executionDurationMs != null && !timedOut) {
-                send(ProcessOutputChunk.Exit(completedExitCode, executionDurationMs))
-            }
-            if (timedOut) {
-                throw IllegalStateException("Tool '$toolName' timed out after $timeoutMs ms")
-            }
+    private fun recordSurvivors(key: String, survivors: List<Long>) {
+        if (survivors.isEmpty()) {
+            activeProcesses.remove(key)
+            processSurvivors.remove(key)
+        } else {
+            processSurvivors[key] = survivors.map(::survivorOf)
         }
     }
 
@@ -586,10 +316,7 @@ public class LinuxProcessRunner(
             }
             val rootPid = runCatching { p?.pid() }.getOrNull()
             if (rootPid != null) {
-                runCatching {
-                    val kp = ProcessBuilder(groupKillCommand(sig, rootPid)).start()
-                    kp.waitFor(200, TimeUnit.MILLISECONDS)
-                }
+                sendGroupSignal(sig, rootPid, waitMs = 200L)
             }
             when (sig) {
                 "TERM", "15" -> targets.forEach { if (it.isAlive) it.destroy() }
@@ -641,20 +368,17 @@ public class LinuxProcessRunner(
                     living.forEach { it.destroyForcibly() }
                     if (p?.isAlive == true) p.destroyForcibly()
                     if (rootPid != null) {
-                        runCatching {
-                            val kp = ProcessBuilder(groupKillCommand("KILL", rootPid)).start()
-                            kp.waitFor(200, TimeUnit.MILLISECONDS)
-                        }
+                        sendGroupSignal("KILL", rootPid, waitMs = 200L)
                     }
                 }
                 Thread.sleep(20)
             }
             @Suppress("UNREACHABLE_CODE")
             false
-        } catch (e: InterruptedException) {
+        } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             false
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             // Failed discovery, signalling or liveness observation cannot prove termination.
             false
         }
@@ -714,6 +438,17 @@ public class LinuxProcessRunner(
         }
     }
 
+    private fun sendGroupSignal(signal: String, pgid: Long, waitMs: Long = 500L) {
+        runCatching {
+            val kp = ProcessBuilder(groupKillCommand(signal, pgid)).start()
+            kp.waitFor(waitMs, TimeUnit.MILLISECONDS)
+            if (kp.isAlive) {
+                kp.destroyForcibly()
+                kp.waitFor(200, TimeUnit.MILLISECONDS)
+            }
+        }
+    }
+
     private suspend fun cleanupProcessSuspend(
         process: Process?,
         knownDescendants: MutableSet<ProcessHandle>,
@@ -743,7 +478,7 @@ public class LinuxProcessRunner(
                 }
             }
             val livingDescendants = knownDescendants.filter { it.isAlive }
-            val (persistentHelpers, foundOrdinary) = livingDescendants.partition { handle ->
+            val (_, foundOrdinary) = livingDescendants.partition { handle ->
                 isPersistentHelper(handle, toolName)
             }
             // A command that failed leaves no ordinary children behind (persistent helpers excepted); one that
@@ -786,42 +521,24 @@ public class LinuxProcessRunner(
         // A group leader that is gone may still have a group: members forked after the scan above are only reachable
         // by signalling the group itself.
         if (pid != null && (process.isAlive || limits.isolatedProcessGroup)) {
-            runCatching {
-                val kp = ProcessBuilder(groupKillCommand("TERM", pid)).start()
-                kp.waitFor(500, TimeUnit.MILLISECONDS)
-                if (kp.isAlive) {
-                    kp.destroyForcibly()
-                    kp.waitFor(200, TimeUnit.MILLISECONDS)
-                }
-            }
+            sendGroupSignal("TERM", pid)
         }
         knownDescendants.forEach { if (it.isAlive) runCatching { it.destroy() } }
         if (process?.isAlive == true) runCatching { process.destroy() }
 
         withTimeoutOrNull(500L) {
-            while ((process?.isAlive == true) || knownDescendants.any { it.isAlive }) {
-                delay(25)
-            }
+            while ((process?.isAlive == true) || knownDescendants.any { it.isAlive }) delay(25)
         }
 
         if (pid != null && (process?.isAlive == true || limits.isolatedProcessGroup)) {
-            runCatching {
-                val kp = ProcessBuilder(groupKillCommand("KILL", pid)).start()
-                kp.waitFor(500, TimeUnit.MILLISECONDS)
-                if (kp.isAlive) {
-                    kp.destroyForcibly()
-                    kp.waitFor(200, TimeUnit.MILLISECONDS)
-                }
-            }
+            sendGroupSignal("KILL", pid)
         }
         pid?.let { addGroupMembers(it, knownDescendants) }
         knownDescendants.forEach { if (it.isAlive) runCatching { it.destroyForcibly() } }
         if (process?.isAlive == true) runCatching { process.destroyForcibly() }
 
         withTimeoutOrNull(500L) {
-            while ((process?.isAlive == true) || knownDescendants.any { it.isAlive }) {
-                delay(25)
-            }
+            while ((process?.isAlive == true) || knownDescendants.any { it.isAlive }) delay(25)
         }
 
         withTimeoutOrNull(500L) {

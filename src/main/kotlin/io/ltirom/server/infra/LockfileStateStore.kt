@@ -11,17 +11,9 @@ public class LockfileStateStore(
 ) {
     public fun saveState(port: Int, token: String, pid: Long, distro: String) {
         runCatching {
-            stateFile.parentFile?.mkdirs()
             val jsonText = """{"port":$port,"token":"$token","pid":$pid,"distro":"$distro","startTimeEpochMs":${System.currentTimeMillis()}}"""
             // Atomic: the app reads this file at any moment, and a half-written one reads as "no service".
-            val tmp = File(stateFile.path + ".tmp")
-            tmp.writeText(jsonText)
-            java.nio.file.Files.move(
-                tmp.toPath(),
-                stateFile.toPath(),
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-            )
+            stateFile.writeAtomically(jsonText)
         }
     }
 

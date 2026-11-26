@@ -84,3 +84,14 @@ private suspend fun writeByPath(target: Path, write: suspend (OutputStream) -> L
         throw e
     }
 }
+
+/**
+ * Writes [text] to a sibling `.tmp` file and atomically replaces `this`, preventing half-written
+ * records after a crash or disk failure.
+ */
+internal fun File.writeAtomically(text: String) {
+    parentFile?.mkdirs()
+    val tmp = File(parentFile, "$name.tmp")
+    tmp.writeText(text)
+    Files.move(tmp.toPath(), toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+}

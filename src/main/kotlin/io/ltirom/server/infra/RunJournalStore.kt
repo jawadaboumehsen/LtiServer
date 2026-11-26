@@ -6,8 +6,6 @@ import io.ltirom.server.model.SequencedStreamEvent
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 
 public class RunJournalStore(
@@ -43,10 +41,7 @@ public class RunJournalStore(
      * disk, and an unreadable record is a run the service can no longer account for.
      */
     private fun writeMetadata(dir: File, metadata: PersistedRunMetadata) {
-        val target = File(dir, "run.json")
-        val temp = File(dir, "run.json.tmp")
-        temp.writeText(json.encodeToString(metadata))
-        Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        File(dir, "run.json").writeAtomically(json.encodeToString(metadata))
     }
 
     private fun readMetadata(runFile: File): PersistedRunMetadata? = try {
@@ -175,9 +170,7 @@ public class RunJournalStore(
         val runs = loadAllRuns()
         val rehydrated = mutableListOf<PersistedRunMetadata>()
         for (run in runs) {
-            if (run.status == RunStatusValue.QUEUED || run.status == RunStatusValue.RUNNING ||
-                run.status == RunStatusValue.CANCELLING
-            ) {
+            if (run.status.isActive) {
                 val alive = run.pid?.let { isPidAlive(it) && startMatches(it, run.pidStartedAtEpochMs) } ?: false
                 if (!alive) {
                     val interrupted = run.copy(
@@ -202,13 +195,7 @@ public class RunJournalStore(
         var pruned = 0
         val cutoff = now - retentionMs
         for (run in runs) {
-            val isTerminal = run.status in setOf(
-                RunStatusValue.COMPLETED,
-                RunStatusValue.FAILED,
-                RunStatusValue.CANCELLED,
-                RunStatusValue.INTERRUPTED
-            )
-            if (isTerminal) {
+            if (run.status.isTerminal) {
                 val timestamp = run.endedAtEpochMs ?: run.startedAtEpochMs
                 if (timestamp < cutoff) {
                     val dir = getRunDir(run.runId)
