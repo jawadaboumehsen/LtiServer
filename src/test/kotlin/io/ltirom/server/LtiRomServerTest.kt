@@ -19,6 +19,7 @@ import kotlin.test.*
 
 class LtiRomServerTest {
     private val testToken = "test-secret-bearer-token"
+    private val testJson = Json { ignoreUnknownKeys = true }
 
     private fun createTestConfig(): ServerConfiguration {
         val resolver = LinuxToolResolver(toolsBinDir = File("."))
@@ -34,7 +35,7 @@ class LtiRomServerTest {
     private fun ApplicationTestBuilder.setupTestApp(config: ServerConfiguration) {
         application {
             install(ServerContentNegotiation) {
-                json(Json { ignoreUnknownKeys = true })
+                json(testJson)
             }
             install(io.ktor.server.websocket.WebSockets)
             configureRoutes(config)
@@ -48,7 +49,7 @@ class LtiRomServerTest {
 
         val client = createClient {
             install(ClientContentNegotiation) {
-                json(Json { ignoreUnknownKeys = true })
+                json(testJson)
             }
         }
 
@@ -86,7 +87,7 @@ class LtiRomServerTest {
 
         val client = createClient {
             install(ClientContentNegotiation) {
-                json(Json { ignoreUnknownKeys = true })
+                json(testJson)
             }
         }
 
@@ -106,7 +107,7 @@ class LtiRomServerTest {
 
         val client = createClient {
             install(ClientContentNegotiation) {
-                json(Json { ignoreUnknownKeys = true })
+                json(testJson)
             }
         }
 
@@ -135,7 +136,7 @@ class LtiRomServerTest {
 
         val client = createClient {
             install(ClientContentNegotiation) {
-                json(Json { ignoreUnknownKeys = true })
+                json(testJson)
             }
         }
 
@@ -176,7 +177,7 @@ class LtiRomServerTest {
 
         val client = createClient {
             install(ClientContentNegotiation) {
-                json(Json { ignoreUnknownKeys = true })
+                json(testJson)
             }
         }
 
@@ -221,7 +222,7 @@ class LtiRomServerTest {
 
         val client = createClient {
             install(ClientContentNegotiation) {
-                json(Json { ignoreUnknownKeys = true })
+                json(testJson)
             }
         }
 

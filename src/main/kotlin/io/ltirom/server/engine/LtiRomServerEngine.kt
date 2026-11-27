@@ -5,7 +5,6 @@ import io.ltirom.server.domain.ports.ProcessCancellationPort
 import io.ltirom.server.domain.ports.ProcessExecutionPort
 import io.ltirom.server.domain.ports.ToolResolverPort
 import io.ltirom.server.model.*
-import io.ltirom.server.session.ExecutionSession
 import io.ltirom.server.session.ExecutionSessionManager
 import io.ltirom.server.session.ServerRun
 import io.ltirom.server.domain.ports.ProcessOutputChunk
@@ -352,13 +351,14 @@ public class DefaultServerEngine(
         val run = sessionManager.getRun(runId) ?: return false
         if (run.status.isTerminal) return false
         val durationMs = (System.currentTimeMillis() - run.startedAtEpochMs).coerceAtLeast(0L)
+        // Buffer and journal ExecutionFinished before exposing a terminal status to getRun()/attachRun() readers.
+        run.session.appendEvent(StreamEvent.ExecutionFinished(exitCode, durationMs, summary))
         sessionManager.updateRunStatus(
             runId = runId,
             status = finalStatus,
             exitCode = exitCode,
             endedAtEpochMs = System.currentTimeMillis()
         )
-        run.session.appendEvent(StreamEvent.ExecutionFinished(exitCode, durationMs, summary))
         runJobs.remove(runId)
         true
     }
@@ -376,12 +376,13 @@ public class DefaultServerEngine(
 
     override fun listRuns(workspaceLock: String?): List<RunStatus> = sessionManager.listRuns(workspaceLock)
 
-    override fun attachRun(runId: String, fromSeq: Long): Flow<SequencedStreamEvent>? {
+    override fun attachRun(runId: String, fromSeq: Long): Flow<SequencedStreamEvent>? = synchronized(admissionLock) {
         val run = sessionManager.getRun(runId) ?: return null
         if (run.status.isTerminal) {
-            return run.session.replayFlow(fromSeq)
+            run.session.replayFlow(fromSeq)
+        } else {
+            run.session.attach(fromSeq)
         }
-        return run.session.attach(fromSeq)
     }
 
     private companion object {

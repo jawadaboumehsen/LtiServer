@@ -183,9 +183,7 @@ public class ClientWatchdog(
                 gen
             }
         }
-        if (earlyResult != null) {
-            return@withLock earlyResult!!
-        }
+        earlyResult?.let { return@withLock it }
         try {
             val startWait = clock()
             // Part of the same budget as the wait below, not in front of it.

@@ -73,7 +73,7 @@ class RunsEndpointTest {
         )
         application {
             install(ServerContentNegotiation) {
-                json(Json { ignoreUnknownKeys = true })
+                json(json)
             }
             install(io.ktor.server.websocket.WebSockets)
             configureRoutes(config)
@@ -87,7 +87,7 @@ class RunsEndpointTest {
 
         val client = createClient {
             install(ClientContentNegotiation) {
-                json(Json { ignoreUnknownKeys = true })
+                json(json)
             }
         }
 
@@ -124,7 +124,7 @@ class RunsEndpointTest {
 
         val client = createClient {
             install(ClientContentNegotiation) {
-                json(Json { ignoreUnknownKeys = true })
+                json(json)
             }
         }
 
@@ -165,7 +165,7 @@ class RunsEndpointTest {
 
         val client = createClient {
             install(ClientContentNegotiation) {
-                json(Json { ignoreUnknownKeys = true })
+                json(json)
             }
         }
 
@@ -220,7 +220,7 @@ class RunsEndpointTest {
 
         val client = createClient {
             install(ClientContentNegotiation) {
-                json(Json { ignoreUnknownKeys = true })
+                json(json)
             }
         }
 
@@ -285,7 +285,7 @@ class RunsEndpointTest {
 
         val client = createClient {
             install(ClientContentNegotiation) {
-                json(Json { ignoreUnknownKeys = true })
+                json(json)
             }
         }
 

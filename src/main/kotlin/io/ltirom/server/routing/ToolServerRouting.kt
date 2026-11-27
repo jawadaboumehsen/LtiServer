@@ -155,33 +155,7 @@ public fun Application.configureRoutes(config: ServerConfiguration) {
 
         // Authenticated routes
         route("/api/v1") {
-            intercept(ApplicationCallPipeline.Plugins) {
-                call.response.headers.append("X-LtiRom-Protocol-Version", "1.2.0")
-                call.resolveTraceId()
-                if (call.request.uri.contains("/tools/stream") ||
-                    (call.request.uri.contains("/tools/execute/") && call.request.uri.endsWith("/cancel"))) {
-                    call.response.headers.append("Deprecation", "true")
-                }
-                // The one open endpoint, matched on the parsed path only. (Testing the raw URI's suffix also matched
-                // "...?x=/health" and let any endpoint be called without a token.)
-                if (call.request.httpMethod == HttpMethod.Get && call.request.path() == "/api/v1/health") {
-                    return@intercept
-                }
-                val protocolVersion = call.request.header("X-LtiRom-Protocol-Version")
-                if (protocolVersion != null && protocolVersion != "1.1.0" && protocolVersion != "1.2.0") {
-                    call.respond(HttpStatusCode.BadRequest, "Unsupported protocol version: $protocolVersion (supported: 1.1.0, 1.2.0)")
-                    finish()
-                    return@intercept
-                }
-                val header = call.request.header("Authorization")
-                val tokenFromHeader = header?.removePrefix("Bearer ")?.trim()
-                val tokenFromQuery = call.request.queryParameters["token"]
-                val valid = sameToken(tokenFromHeader, config.authToken) || sameToken(tokenFromQuery, config.authToken)
-                if (!valid) {
-                    call.respond(HttpStatusCode.Unauthorized, "Invalid or missing Bearer authorization token")
-                    finish()
-                }
-            }
+            install(apiV1GuardPlugin(config))
 
             get("/tools") {
                 call.respond(config.engine.listTools())
@@ -453,10 +427,37 @@ public fun Application.configureRoutes(config: ServerConfiguration) {
                     }
                 }
             }
+        }
+    }
+}
 
-
-
-
+private fun apiV1GuardPlugin(config: ServerConfiguration) = createRouteScopedPlugin("ApiV1GuardPlugin") {
+    onCall { call ->
+        call.response.headers.append("X-LtiRom-Protocol-Version", "1.2.0")
+        call.resolveTraceId()
+        val uri = call.request.uri
+        if (uri.contains("/tools/stream") || (uri.contains("/tools/execute/") && uri.endsWith("/cancel"))) {
+            call.response.headers.append("Deprecation", "true")
+        }
+        // The one open endpoint, matched on the parsed path only. (Testing the raw URI's suffix also matched
+        // "...?x=/health" and let any endpoint be called without a token.)
+        if (call.request.httpMethod == HttpMethod.Get && call.request.path() == "/api/v1/health") {
+            return@onCall
+        }
+        val protocolVersion = call.request.header("X-LtiRom-Protocol-Version")
+        if (protocolVersion != null && protocolVersion != "1.1.0" && protocolVersion != "1.2.0") {
+            call.respond(
+                HttpStatusCode.BadRequest,
+                "Unsupported protocol version: $protocolVersion (supported: 1.1.0, 1.2.0)",
+            )
+            return@onCall
+        }
+        val header = call.request.header("Authorization")
+        val tokenFromHeader = header?.removePrefix("Bearer ")?.trim()
+        val tokenFromQuery = call.request.queryParameters["token"]
+        val valid = sameToken(tokenFromHeader, config.authToken) || sameToken(tokenFromQuery, config.authToken)
+        if (!valid) {
+            call.respond(HttpStatusCode.Unauthorized, "Invalid or missing Bearer authorization token")
         }
     }
 }

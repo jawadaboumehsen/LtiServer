@@ -33,6 +33,7 @@ import kotlin.test.assertTrue
 
 class RoutingSecurityTest {
     private val token = "secret-token"
+    private val testJson = Json { ignoreUnknownKeys = true }
     private lateinit var root: File
     private lateinit var allowed: File
 
@@ -77,7 +78,7 @@ class RoutingSecurityTest {
                 exitOnShutdown = false,
             )
         application {
-            install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+            install(ContentNegotiation) { json(testJson) }
             install(io.ktor.server.websocket.WebSockets)
             configureRoutes(config)
         }

@@ -41,6 +41,7 @@ import kotlin.test.assertTrue
 /** The forced shutdown route end to end: it only promises "shutting down" once the work is really gone. */
 class ForcedShutdownRouteTest {
     private val token = "t"
+    private val testJson = Json { ignoreUnknownKeys = true }
 
     private class Resolver : ToolResolverPort {
         override fun resolve(toolName: String): File? = File("/fake/$toolName")
@@ -100,7 +101,7 @@ class ForcedShutdownRouteTest {
             watchdog = watchdog,
         )
         application {
-            install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+            install(ContentNegotiation) { json(testJson) }
             install(io.ktor.server.websocket.WebSockets)
             configureRoutes(config)
         }

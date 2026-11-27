@@ -93,7 +93,7 @@ class AttachAndCancelTest {
 
         application {
             install(ServerContentNegotiation) {
-                json(Json { ignoreUnknownKeys = true })
+                json(json)
             }
             install(io.ktor.server.websocket.WebSockets)
             configureRoutes(config)
@@ -131,7 +131,7 @@ class AttachAndCancelTest {
     fun `attach replays then streams live with contiguous seq`() = testApplication {
         val (runner, _) = setupTestApp()
         val client = createClient {
-            install(ClientContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+            install(ClientContentNegotiation) { json(json) }
             install(io.ktor.client.plugins.websocket.WebSockets)
         }
 
@@ -190,7 +190,7 @@ class AttachAndCancelTest {
     fun `socket close does not end the process`() = testApplication {
         val (runner, _) = setupTestApp()
         val client = createClient {
-            install(ClientContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+            install(ClientContentNegotiation) { json(json) }
             install(io.ktor.client.plugins.websocket.WebSockets)
         }
 
@@ -243,7 +243,7 @@ class AttachAndCancelTest {
     fun `cancel transitions to CANCELLING then CANCELLED and ExecutionFinished does not overwrite`() = testApplication {
         val (runner, _) = setupTestApp()
         val client = createClient {
-            install(ClientContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+            install(ClientContentNegotiation) { json(json) }
         }
 
         val testDir = File(".").absoluteFile
@@ -290,7 +290,7 @@ class AttachAndCancelTest {
     fun `cancel on terminal run returns accepted false and status unchanged`() = testApplication {
         val (runner, _) = setupTestApp()
         val client = createClient {
-            install(ClientContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+            install(ClientContentNegotiation) { json(json) }
         }
 
         val testDir = File(".").absoluteFile
@@ -327,7 +327,7 @@ class AttachAndCancelTest {
     fun `two sockets may attach to one run and both receive identical sequenced frames`() = testApplication {
         val (runner, _) = setupTestApp()
         val client = createClient {
-            install(ClientContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+            install(ClientContentNegotiation) { json(json) }
             install(io.ktor.client.plugins.websocket.WebSockets)
         }
 
@@ -399,7 +399,7 @@ class AttachAndCancelTest {
     fun `shutdown returns 409 with active runs and 200 with force true`() = testApplication {
         val (runner, _) = setupTestApp()
         val client = createClient {
-            install(ClientContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+            install(ClientContentNegotiation) { json(json) }
         }
 
         val testDir = File(".").absoluteFile
@@ -438,7 +438,7 @@ class AttachAndCancelTest {
         // Configure fast heartbeat of 50ms for the test
         val (runner, _) = setupTestApp(heartbeatIntervalMs = 50L)
         val client = createClient {
-            install(ClientContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
+            install(ClientContentNegotiation) { json(json) }
             install(io.ktor.client.plugins.websocket.WebSockets)
         }
 

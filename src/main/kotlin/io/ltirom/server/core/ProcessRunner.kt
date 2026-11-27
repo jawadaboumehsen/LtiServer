@@ -220,25 +220,23 @@ public class LinuxProcessRunner(
 
         var spawnedProcess: Process? = null
         var regKey: String? = null
-        try {
+        val (p, key) = try {
             withContext(NonCancellable + Dispatchers.IO) {
-                val p = pb.start()
-                spawnedProcess = p
-                val key = executionId ?: "exec-${p.pid()}"
-                regKey = key
-                trackedDescendants[p] = knownDescendants
-                activeProcesses[key] = p
+                val proc = pb.start()
+                spawnedProcess = proc
+                val registeredKey = executionId ?: "exec-${proc.pid()}"
+                regKey = registeredKey
+                trackedDescendants[proc] = knownDescendants
+                activeProcesses[registeredKey] = proc
+                proc to registeredKey
             }
         } catch (ce: CancellationException) {
-            spawnedProcess?.let { p ->
-                val survivors = cleanupProcessSuspend(p, knownDescendants)
+            spawnedProcess?.let { proc ->
+                val survivors = cleanupProcessSuspend(proc, knownDescendants)
                 regKey?.let { key -> recordSurvivors(key, survivors) }
             }
             throw ce
         }
-
-        val p = spawnedProcess!!
-        val key = regKey!!
         if ((executionId != null && executionId in cancelledExecutionIds) || !coroutineContext.isActive) {
             val survivors = cleanupProcessSuspend(p, knownDescendants)
             recordSurvivors(key, survivors)
@@ -333,7 +331,8 @@ public class LinuxProcessRunner(
                 }
             }
             val gracefulDeadline = minOf(deadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500))
-            while (true) {
+            var terminated = false
+            while (!terminated) {
                 // Discover new children until the original exits; retain handles after reparenting.
                 p?.let { proc ->
                     runCatching {
@@ -352,29 +351,29 @@ public class LinuxProcessRunner(
                     activeProcesses.remove(executionId)
                     if (p != null) trackedDescendants.remove(p)
                     processSurvivors.remove(executionId)
-                    return true
-                }
-                val now = System.nanoTime()
-                if (now >= deadline) {
-                    val remaining = living.map { it.pid() } + (if (p?.isAlive == true) listOf(p.pid()) else emptyList())
-                    if (remaining.isNotEmpty()) {
-                        processSurvivors[executionId] = remaining.map(::survivorOf)
-                    } else {
-                        processSurvivors.remove(executionId)
+                    terminated = true
+                } else {
+                    val now = System.nanoTime()
+                    if (now >= deadline) {
+                        val remaining = living.map { it.pid() } + (if (p?.isAlive == true) listOf(p.pid()) else emptyList())
+                        if (remaining.isNotEmpty()) {
+                            processSurvivors[executionId] = remaining.map(::survivorOf)
+                        } else {
+                            processSurvivors.remove(executionId)
+                        }
+                        break
                     }
-                    return false
-                }
-                if (now >= gracefulDeadline) {
-                    living.forEach { it.destroyForcibly() }
-                    if (p?.isAlive == true) p.destroyForcibly()
-                    if (rootPid != null) {
-                        sendGroupSignal("KILL", rootPid, waitMs = 200L)
+                    if (now >= gracefulDeadline) {
+                        living.forEach { it.destroyForcibly() }
+                        if (p?.isAlive == true) p.destroyForcibly()
+                        if (rootPid != null) {
+                            sendGroupSignal("KILL", rootPid, waitMs = 200L)
+                        }
                     }
+                    Thread.sleep(20)
                 }
-                Thread.sleep(20)
             }
-            @Suppress("UNREACHABLE_CODE")
-            false
+            terminated
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             false

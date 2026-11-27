@@ -136,9 +136,10 @@ class ProcessTreeLifecycleTest {
     fun `a parent that exits while its child lives does not end the run`() = runBlocking<Unit> {
         val parent = parentWithChild("40")
         childOf(parent)
-        val kids = parent.descendants().toList() // everything the parent started (a console host, the command itself)
         val (restarted, runId) = adoptedRun(parent, "tree-orphan")
         delay(600)
+        // Snapshot after the child tree and AdoptedProcess have settled so all spawned descendants are included.
+        val kids = parent.descendants().toList()
 
         parent.destroyForcibly() // only the parent goes; its children carry on
         parent.waitFor()
@@ -148,7 +149,7 @@ class ProcessTreeLifecycleTest {
         assertEquals(RunStatusValue.RUNNING, restarted.getRun(runId)!!.status, "they still belong to the run")
         assertTrue(runId in restarted.activeWork())
 
-        kids.forEach { it.destroyForcibly() }
+        kids.flatMap { it.descendants().toList() + it }.forEach { it.destroyForcibly() }
         waitUntil("run settled") { restarted.getRun(runId)?.status == RunStatusValue.INTERRUPTED }
     }
 
