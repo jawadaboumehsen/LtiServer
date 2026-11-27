@@ -7,7 +7,7 @@ import java.io.File
  * Resolves Linux tool binaries under the managed pinned directory, standard system paths,
  * and `PATH` (filtering Windows WSL interop mounts to avoid cross-9P lookup overhead).
  */
-public class LinuxToolResolver(
+class LinuxToolResolver(
     private val toolsBinDir: File = File(System.getProperty("user.home"), "LtiRomTools/bin"),
     private val fallbackDirs: List<File> = listOf(
         File(System.getProperty("user.home"), ".local/bin"),
@@ -21,7 +21,7 @@ public class LinuxToolResolver(
     ),
     searchPath: String = System.getenv("PATH").orEmpty(),
 ) : ToolResolverPort {
-    public val knownTools: Set<String> = setOf(
+    val knownTools: Set<String> = setOf(
         "aapt2", "adb", "apktool", "append2simg", "avbtool", "dump.erofs", "e2fsdroid",
         "erofsfuse", "ext2simg", "fastboot", "fec", "fsck.erofs", "gh", "img2sdat",
         "img2simg", "lpadd", "lpdump", "lpflash", "lpmake", "lpunpack", "make_f2fs",
@@ -78,9 +78,9 @@ public class LinuxToolResolver(
         return null
     }
 
-    public companion object {
+    companion object {
         private val WINDOWS_DRIVE_MOUNT = Regex("^/mnt/[A-Za-z](/.*)?$")
 
-        public fun isWindowsInteropDir(dir: String): Boolean = WINDOWS_DRIVE_MOUNT.matches(dir)
+        fun isWindowsInteropDir(dir: String): Boolean = WINDOWS_DRIVE_MOUNT.matches(dir)
     }
 }

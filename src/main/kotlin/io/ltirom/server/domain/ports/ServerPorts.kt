@@ -4,7 +4,7 @@ import io.ltirom.server.model.ToolStatusInfo
 import java.io.File
 import kotlinx.coroutines.flow.Flow
 
-public data class ProcessExecutionResult(
+data class ProcessExecutionResult(
     val exitCode: Int,
     val stdout: String,
     val stderr: String,
@@ -12,13 +12,13 @@ public data class ProcessExecutionResult(
     val survivors: List<Long> = emptyList()
 )
 
-public sealed interface ProcessOutputChunk {
+sealed interface ProcessOutputChunk {
     /** The process exists: who it is, so a restarted service can find it again. */
-    public data class Started(val pid: Long, val startedAtEpochMs: Long?) : ProcessOutputChunk
+    data class Started(val pid: Long, val startedAtEpochMs: Long?) : ProcessOutputChunk
 
-    public data class Stdout(val line: String) : ProcessOutputChunk
-    public data class Stderr(val line: String) : ProcessOutputChunk
-    public data class Exit(
+    data class Stdout(val line: String) : ProcessOutputChunk
+    data class Stderr(val line: String) : ProcessOutputChunk
+    data class Exit(
         val exitCode: Int,
         val durationMs: Long,
         val survivors: List<Long> = emptyList()
@@ -29,11 +29,11 @@ public sealed interface ProcessOutputChunk {
  * Port for resolving executable binaries on the server host.
  * Decouples use cases from file system paths and search algorithms.
  */
-public interface ToolResolverPort {
-    public fun resolve(toolName: String): File?
-    public fun listAvailableTools(): Map<String, Boolean>
-    public fun resolveSource(toolName: String): String? = null
-    public fun listToolStatuses(): List<ToolStatusInfo> = listAvailableTools().map { (name, installed) ->
+interface ToolResolverPort {
+    fun resolve(toolName: String): File?
+    fun listAvailableTools(): Map<String, Boolean>
+    fun resolveSource(toolName: String): String? = null
+    fun listToolStatuses(): List<ToolStatusInfo> = listAvailableTools().map { (name, installed) ->
         ToolStatusInfo(
             tool = name,
             installed = installed,
@@ -48,8 +48,8 @@ public interface ToolResolverPort {
  * Port for executing system processes with resource limits, timeout, and stream monitoring.
  * Inverts the dependency on ProcessBuilder and POSIX signals.
  */
-public interface ProcessExecutionPort {
-    public suspend fun runProcess(
+interface ProcessExecutionPort {
+    suspend fun runProcess(
         toolName: String,
         arguments: List<String>,
         workingDir: File = File("."),
@@ -60,7 +60,7 @@ public interface ProcessExecutionPort {
         executionId: String? = null
     ): ProcessExecutionResult
 
-    public fun runProcessFlow(
+    fun runProcessFlow(
         toolName: String,
         arguments: List<String>,
         workingDir: File = File("."),
@@ -94,7 +94,7 @@ public interface ProcessExecutionPort {
  * original process and its tracked descendants are terminal. Unknown IDs, failure and
  * expiry return false; successful signal dispatch alone is not an acknowledgement.
  */
-public interface ProcessCancellationPort {
-    public fun cancelProcess(executionId: String, signal: String = "SIGTERM"): Boolean
-    public fun getSurvivors(executionId: String): List<Long> = emptyList()
+interface ProcessCancellationPort {
+    fun cancelProcess(executionId: String, signal: String = "SIGTERM"): Boolean
+    fun getSurvivors(executionId: String): List<Long> = emptyList()
 }

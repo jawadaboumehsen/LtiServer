@@ -1,16 +1,25 @@
 package io.ltirom.server.engine
 
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
+import kotlin.time.Duration.Companion.milliseconds
 
 @Serializable
-public data class StopResult(
+data class StopResult(
     val stopped: Boolean,
     val unconfirmedExecutionIds: List<String> = emptyList(),
 )
 
-public enum class WatchdogAdmissionState {
+enum class WatchdogAdmissionState {
     AWAITING_HEARTBEAT,
     ADMISSION_OPEN,
     STOPPING,
@@ -18,7 +27,7 @@ public enum class WatchdogAdmissionState {
     CANCELLING,
 }
 
-public class ClientWatchdog(
+class ClientWatchdog(
     // Monotonic: WSL's wall clock jumps (time sync, and by the whole sleep after the PC wakes), and a forward
     // jump of 30 s used to look like a vanished client and cancel every running build.
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
@@ -27,10 +36,10 @@ public class ClientWatchdog(
     private val cancelAllWork: suspend () -> List<String> = { emptyList() },
     private val activeWorkProvider: () -> List<String> = { emptyList() },
     private val coroutineScope: CoroutineScope = CoroutineScope(Dispatchers.Default + SupervisorJob()),
-    public var onAdmissionOpened: (() -> Unit)? = null,
+    var onAdmissionOpened: (() -> Unit)? = null,
 ) : AutoCloseable {
     private val lock = Any()
-    private val stopMutex = kotlinx.coroutines.sync.Mutex()
+    private val stopMutex = Mutex()
     private var lastHeartbeatTime: Long? = null
     private var state: WatchdogAdmissionState = WatchdogAdmissionState.AWAITING_HEARTBEAT
     private var isCancelling: Boolean = false
@@ -38,7 +47,7 @@ public class ClientWatchdog(
     private var deadlineGeneration: Long = 0L
     private var unconfirmedIds: List<String> = emptyList()
 
-    public val isAdmissionOpen: Boolean
+    val isAdmissionOpen: Boolean
         get() = synchronized(lock) {
             val last = lastHeartbeatTime
             state == WatchdogAdmissionState.ADMISSION_OPEN &&
@@ -48,7 +57,7 @@ public class ClientWatchdog(
                 (clock() - last) <= heartbeatTimeoutMs
         }
 
-    public val admissionState: WatchdogAdmissionState
+    val admissionState: WatchdogAdmissionState
         get() = synchronized(lock) {
             val last = lastHeartbeatTime
             if (state == WatchdogAdmissionState.ADMISSION_OPEN &&
@@ -60,7 +69,7 @@ public class ClientWatchdog(
             }
         }
 
-    public fun recordHeartbeat(): Boolean = synchronized(lock) {
+    fun recordHeartbeat(): Boolean = synchronized(lock) {
         if (state == WatchdogAdmissionState.STOPPING || isCancelling) {
             return false
         }
@@ -88,12 +97,14 @@ public class ClientWatchdog(
      * The gate is reopened by the first heartbeat after they are gone: dropping to AWAITING_HEARTBEAT makes that
      * heartbeat an open transition, which heartbeats during the refusal (survivors still running) are not.
      */
-    public fun shutdownRefused(survivors: List<String>): Unit = synchronized(lock) {
-        unconfirmedIds = survivors
-        deadlineGeneration++
-        deadlineJob?.cancel()
-        lastHeartbeatTime = null
-        if (state == WatchdogAdmissionState.ADMISSION_OPEN) state = WatchdogAdmissionState.AWAITING_HEARTBEAT
+    fun shutdownRefused(survivors: List<String>) {
+        synchronized(lock) {
+            unconfirmedIds = survivors
+            deadlineGeneration++
+            deadlineJob?.cancel()
+            lastHeartbeatTime = null
+            if (state == WatchdogAdmissionState.ADMISSION_OPEN) state = WatchdogAdmissionState.AWAITING_HEARTBEAT
+        }
     }
 
     private fun armDeadline(fromTime: Long, generation: Long) {
@@ -102,7 +113,7 @@ public class ClientWatchdog(
             while (isActive) {
                 val remaining = (fromTime + heartbeatTimeoutMs) - clock()
                 if (remaining > 0) {
-                    delay(remaining)
+                    delay(remaining.milliseconds)
                 } else {
                     break
                 }
@@ -168,7 +179,7 @@ public class ClientWatchdog(
         }
     }
 
-    public suspend fun stop(timeoutMs: Long = stopWaitTimeoutMs): StopResult = stopMutex.withLock {
+    suspend fun stop(timeoutMs: Long = stopWaitTimeoutMs): StopResult = stopMutex.withLock {
         var earlyResult: StopResult? = null
         val stopGen = synchronized(lock) {
             if (state == WatchdogAdmissionState.STOPPED && activeWorkProvider().isEmpty()) {
@@ -187,7 +198,7 @@ public class ClientWatchdog(
         try {
             val startWait = clock()
             // Part of the same budget as the wait below, not in front of it.
-            kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { cancelAllWork() }
+            withTimeoutOrNull(timeoutMs.milliseconds) { cancelAllWork() }
             while ((clock() - startWait) < timeoutMs) {
                 val remaining = activeWorkProvider()
                 if (remaining.isEmpty()) {
@@ -200,7 +211,7 @@ public class ClientWatchdog(
                     }
                     return@withLock StopResult(stopped = true, unconfirmedExecutionIds = emptyList())
                 }
-                delay(50)
+                delay(50.milliseconds)
             }
             val unconfirmed = activeWorkProvider()
             synchronized(lock) {

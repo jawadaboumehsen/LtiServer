@@ -7,7 +7,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 
 @Serializable
-public data class ToolManifest(
+data class ToolManifest(
     val name: String,
     val executable: String,
     val description: String? = null,
@@ -19,7 +19,7 @@ public data class ToolManifest(
  * Scans ~/.ltirom/tools.d/ for tool manifests (.json) and merges them with
  * the base [fallbackResolver].
  */
-public class DynamicToolRegistry(
+class DynamicToolRegistry(
     private val fallbackResolver: ToolResolverPort,
     private val pluginDir: File = File(System.getProperty("user.home"), ".ltirom/tools.d"),
     private val json: Json = Json { ignoreUnknownKeys = true },
@@ -40,7 +40,7 @@ public class DynamicToolRegistry(
     }
 
     @Synchronized
-    public fun refresh() {
+    fun refresh() {
         val tools = mutableMapOf<String, File>()
         val reasons = mutableMapOf<String, String>()
         scanInto(tools, reasons)
@@ -93,7 +93,7 @@ public class DynamicToolRegistry(
      * [fallbackAvailability] is the fallback's [ToolResolverPort.listAvailableTools] when the caller already
      * has it; listing every tool passes it once instead of re-scanning all tools per tool.
      */
-    public fun getToolStatus(
+    fun getToolStatus(
         toolName: String,
         fallbackAvailability: Map<String, Boolean>? = null,
     ): ToolStatusInfo? {

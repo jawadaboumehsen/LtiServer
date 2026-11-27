@@ -5,21 +5,36 @@ import io.ltirom.server.domain.ports.ProcessExecutionPort
 import io.ltirom.server.domain.ports.ProcessExecutionResult
 import io.ltirom.server.domain.ports.ProcessOutputChunk
 import io.ltirom.server.domain.ports.ToolResolverPort
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 import kotlin.system.measureTimeMillis
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.channelFlow
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Executes, supervises, streams, and reliably cancels Linux child processes and their
  * process trees/descendants.
  */
-public class LinuxProcessRunner(
+class LinuxProcessRunner(
     private val resolver: ToolResolverPort,
     private val limits: io.ltirom.server.domain.model.ProcessResourceLimits = io.ltirom.server.domain.model.ProcessResourceLimits()
 ) : ProcessExecutionPort, ProcessCancellationPort {
@@ -71,11 +86,11 @@ public class LinuxProcessRunner(
                 var timedOut = false
                 try {
                     runWithOptionalTimeout(timeoutMs) {
-                        while (p.isAlive) delay(20)
+                        while (p.isAlive) delay(20.milliseconds)
                     }
                     exitCode = p.exitValue()
                     // Whatever was read before a slow drain gave up is kept, with a note saying so.
-                    val drained = withTimeoutOrNull(15_000L) {
+                    val drained = withTimeoutOrNull(15.seconds) {
                         stdoutDeferred.join()
                         stderrDeferred.join()
                     } != null
@@ -148,10 +163,10 @@ public class LinuxProcessRunner(
             stderrJob = launchStreamReader(p, p.errorStream) { line -> send(ProcessOutputChunk.Stderr(line)) }
 
             runWithOptionalTimeout(timeoutMs) {
-                while (p.isAlive) delay(20)
+                while (p.isAlive) delay(20.milliseconds)
             }
             val exitCode = p.exitValue()
-            withTimeoutOrNull(15_000L) {
+            withTimeoutOrNull(15.seconds) {
                 stdoutJob.join()
                 stderrJob.join()
             }
@@ -252,7 +267,7 @@ public class LinuxProcessRunner(
     ): Job = launch(Dispatchers.IO) {
         while (p.isAlive) {
             p.descendants().forEach(knownDescendants::add)
-            delay(50)
+            delay(50.milliseconds)
         }
     }
 
@@ -378,7 +393,7 @@ public class LinuxProcessRunner(
             Thread.currentThread().interrupt()
             false
         } catch (_: Exception) {
-            // Failed discovery, signalling or liveness observation cannot prove termination.
+            // Failed discovery, signaling or liveness observation cannot prove termination.
             false
         }
     }
@@ -409,7 +424,7 @@ public class LinuxProcessRunner(
         return living.map { it.pid }
     }
 
-    public fun isPersistentHelper(handle: ProcessHandle, toolName: String): Boolean {
+    fun isPersistentHelper(handle: ProcessHandle, toolName: String): Boolean {
         if (toolName != "adb") return false
         val info = runCatching { handle.info() }.getOrNull() ?: return false
         val cmd = info.command().orElse("").lowercase()
@@ -461,7 +476,7 @@ public class LinuxProcessRunner(
     ): List<Long> = withContext(NonCancellable) {
         if (!killDescendants) {
             watcherJob?.cancel()
-            withTimeoutOrNull(15_000L) {
+            withTimeoutOrNull(15.seconds) {
                 stdoutJob?.join()
                 stderrJob?.join()
                 stdinJob?.join()
@@ -485,9 +500,9 @@ public class LinuxProcessRunner(
             val ordinaryDescendants =
                 if (killStrays && foundOrdinary.isNotEmpty()) {
                     foundOrdinary.forEach { runCatching { it.destroy() } }
-                    withTimeoutOrNull(500L) { while (foundOrdinary.any { it.isAlive }) delay(25) }
+                    withTimeoutOrNull(500.milliseconds) { while (foundOrdinary.any { it.isAlive }) delay(25.milliseconds) }
                     foundOrdinary.filter { it.isAlive }.forEach { runCatching { it.destroyForcibly() } }
-                    withTimeoutOrNull(500L) { while (foundOrdinary.any { it.isAlive }) delay(25) }
+                    withTimeoutOrNull(500.milliseconds) { while (foundOrdinary.any { it.isAlive }) delay(25.milliseconds) }
                     foundOrdinary.filter { it.isAlive }
                 } else {
                     foundOrdinary
@@ -518,15 +533,15 @@ public class LinuxProcessRunner(
         pid?.let { addGroupMembers(it, knownDescendants) }
 
         // A group leader that is gone may still have a group: members forked after the scan above are only reachable
-        // by signalling the group itself.
+        // by signaling the group itself.
         if (pid != null && (process.isAlive || limits.isolatedProcessGroup)) {
             sendGroupSignal("TERM", pid)
         }
         knownDescendants.forEach { if (it.isAlive) runCatching { it.destroy() } }
         if (process?.isAlive == true) runCatching { process.destroy() }
 
-        withTimeoutOrNull(500L) {
-            while ((process?.isAlive == true) || knownDescendants.any { it.isAlive }) delay(25)
+        withTimeoutOrNull(500.milliseconds) {
+            while ((process?.isAlive == true) || knownDescendants.any { it.isAlive }) delay(25.milliseconds)
         }
 
         if (pid != null && (process?.isAlive == true || limits.isolatedProcessGroup)) {
@@ -536,11 +551,11 @@ public class LinuxProcessRunner(
         knownDescendants.forEach { if (it.isAlive) runCatching { it.destroyForcibly() } }
         if (process?.isAlive == true) runCatching { process.destroyForcibly() }
 
-        withTimeoutOrNull(500L) {
-            while ((process?.isAlive == true) || knownDescendants.any { it.isAlive }) delay(25)
+        withTimeoutOrNull(500.milliseconds) {
+            while ((process?.isAlive == true) || knownDescendants.any { it.isAlive }) delay(25.milliseconds)
         }
 
-        withTimeoutOrNull(500L) {
+        withTimeoutOrNull(500.milliseconds) {
             watcherJob?.join()
             stdoutJob?.join()
             stderrJob?.join()
@@ -563,7 +578,7 @@ public class LinuxProcessRunner(
         block: suspend CoroutineScope.() -> T
     ): T {
         return if (timeoutMs > 0) {
-            withTimeout(timeoutMs, block)
+            withTimeout(timeoutMs.milliseconds, block)
         } else {
             coroutineScope(block)
         }

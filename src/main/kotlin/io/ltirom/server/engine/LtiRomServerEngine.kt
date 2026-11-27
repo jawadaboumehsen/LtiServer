@@ -1,73 +1,102 @@
 package io.ltirom.server.engine
 
-import io.ltirom.server.application.*
+import io.ltirom.server.application.CancelProcessUseCase
+import io.ltirom.server.application.ExecuteToolUseCase
+import io.ltirom.server.application.GetServerHealthUseCase
+import io.ltirom.server.application.StreamToolUseCase
+import io.ltirom.server.application.TranslatePathUseCase
 import io.ltirom.server.domain.ports.ProcessCancellationPort
 import io.ltirom.server.domain.ports.ProcessExecutionPort
+import io.ltirom.server.domain.ports.ProcessOutputChunk
 import io.ltirom.server.domain.ports.ToolResolverPort
-import io.ltirom.server.model.*
+import io.ltirom.server.model.InvalidWorkingDirectory
+import io.ltirom.server.model.PathTranslationRequest
+import io.ltirom.server.model.PathTranslationResponse
+import io.ltirom.server.model.RunCancelResponse
+import io.ltirom.server.model.RunConflict
+import io.ltirom.server.model.RunHandle
+import io.ltirom.server.model.RunStartOutcome
+import io.ltirom.server.model.RunStatus
+import io.ltirom.server.model.RunStatusValue
+import io.ltirom.server.model.SequencedStreamEvent
+import io.ltirom.server.model.SessionSummary
+import io.ltirom.server.model.StartRunRequest
+import io.ltirom.server.model.StreamEvent
+import io.ltirom.server.model.ToolExecutionRequest
+import io.ltirom.server.model.ToolExecutionResponse
+import io.ltirom.server.model.ToolStatusInfo
+import io.ltirom.server.model.WslServerInfo
 import io.ltirom.server.session.ExecutionSessionManager
 import io.ltirom.server.session.ServerRun
-import io.ltirom.server.domain.ports.ProcessOutputChunk
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Framework-independent core server application contract.
  * Decouples all business logic, process supervision, and session management from
  * delivery protocols (Ktor, WebSockets, UNIX Domain Sockets, Stdio CLI).
  */
-public interface LtiRomServerEngine {
-    public suspend fun execute(request: ToolExecutionRequest, traceId: String? = null): ToolExecutionResponse
-    public fun stream(request: ToolExecutionRequest, traceId: String? = null, sessionId: String? = null): Flow<SequencedStreamEvent>
-    public fun cancel(executionId: String, signal: String = "SIGTERM"): Boolean
-    public fun getHealth(): WslServerInfo
-    public fun listTools(): List<ToolStatusInfo>
-    public fun refreshTools(): List<ToolStatusInfo>
-    public suspend fun translatePath(request: PathTranslationRequest): PathTranslationResponse
-    public fun listSessions(): List<SessionSummary>
-    public fun getSession(sessionId: String): SessionSummary?
-    public fun replaySession(sessionId: String, fromSeq: Long = 0L): List<SequencedStreamEvent>
-    public suspend fun startRun(request: StartRunRequest): RunStartOutcome
-    public fun getRun(runId: String): RunStatus?
-    public fun listRuns(workspaceLock: String? = null): List<RunStatus>
-    public fun attachRun(runId: String, fromSeq: Long = 0L): Flow<SequencedStreamEvent>?
-    public fun cancelRun(runId: String, signal: String = "SIGTERM"): RunCancelResponse
-    public fun activeRuns(): List<ServerRun>
+interface LtiRomServerEngine {
+    suspend fun execute(request: ToolExecutionRequest, traceId: String? = null): ToolExecutionResponse
+    fun stream(request: ToolExecutionRequest, traceId: String? = null, sessionId: String? = null): Flow<SequencedStreamEvent>
+    fun cancel(executionId: String, signal: String = "SIGTERM"): Boolean
+    fun getHealth(): WslServerInfo
+    fun listTools(): List<ToolStatusInfo>
+    fun refreshTools(): List<ToolStatusInfo>
+    suspend fun translatePath(request: PathTranslationRequest): PathTranslationResponse
+    fun listSessions(): List<SessionSummary>
+    fun getSession(sessionId: String): SessionSummary?
+    fun replaySession(sessionId: String, fromSeq: Long = 0L): List<SequencedStreamEvent>
+    suspend fun startRun(request: StartRunRequest): RunStartOutcome
+    fun getRun(runId: String): RunStatus?
+    fun listRuns(workspaceLock: String? = null): List<RunStatus>
+    fun attachRun(runId: String, fromSeq: Long = 0L): Flow<SequencedStreamEvent>?
+    fun cancelRun(runId: String, signal: String = "SIGTERM"): RunCancelResponse
+    fun activeRuns(): List<ServerRun>
 
     /** Durable runs and direct executions currently admitted by the engine. */
-    public fun activeWork(): List<String>
+    fun activeWork(): List<String>
 
-    public val admissionHolds: Set<Hold>
-    public fun addHold(hold: Hold)
-    public fun removeHold(hold: Hold)
-    public fun tryAddHold(hold: Hold): List<String>
+    val admissionHolds: Set<Hold>
+    fun addHold(hold: Hold)
+    fun removeHold(hold: Hold)
+    fun tryAddHold(hold: Hold): List<String>
 
     /**
      * Stops admitting new work if none is active, atomically with the check; returns the IDs of the work
      * still active (runs and legacy executions; empty means admission is now closed). With [force],
      * admission closes regardless.
      */
-    public fun closeAdmission(force: Boolean = false): List<String>
+    fun closeAdmission(force: Boolean = false): List<String>
 
     /** Reopens generic client admission after a new authenticated heartbeat. */
-    public fun reopenAdmission()
+    fun reopenAdmission()
 }
 
 /** Thrown by the legacy [LtiRomServerEngine.execute]/[LtiRomServerEngine.stream] once admission is closed. */
-public class ServiceShuttingDownException : IllegalStateException("The build service is shutting down")
+class ServiceShuttingDownException : IllegalStateException("The build service is shutting down")
 
 /**
  * Default domain implementation orchestrating hexagonal use cases and session management.
  */
-public class DefaultServerEngine(
+class DefaultServerEngine(
     private val executeToolUseCase: ExecuteToolUseCase,
     private val streamToolUseCase: StreamToolUseCase,
     private val cancelProcessUseCase: CancelProcessUseCase? = null,
     private val translatePathUseCase: TranslatePathUseCase = TranslatePathUseCase(),
     private val healthUseCase: GetServerHealthUseCase,
-    public val sessionManager: ExecutionSessionManager = ExecutionSessionManager(),
+    val sessionManager: ExecutionSessionManager = ExecutionSessionManager(),
     private val processRunner: ProcessExecutionPort? = null
 ) : LtiRomServerEngine {
 
@@ -94,7 +123,7 @@ public class DefaultServerEngine(
         fun alive(): List<ProcessHandle> = (tree + root).filter { it.isAlive }
     }
 
-    public constructor(
+    constructor(
         toolResolver: ToolResolverPort,
         processRunner: ProcessExecutionPort,
         distroName: String,
@@ -128,7 +157,7 @@ public class DefaultServerEngine(
                 while (true) {
                     process.refresh()
                     if (process.alive().isEmpty()) break
-                    kotlinx.coroutines.delay(ADOPTED_POLL_MS)
+                    delay(ADOPTED_POLL_MS.milliseconds)
                 }
                 adopted.remove(run.runId)
                 val cancelled = run.status == RunStatusValue.CANCELLING
@@ -151,7 +180,7 @@ public class DefaultServerEngine(
         process.refresh()
         process.alive().forEach { it.destroy() }
         serverScope.launch {
-            kotlinx.coroutines.delay(ADOPTED_GRACE_SECONDS * MS_PER_SECOND)
+            delay((ADOPTED_GRACE_SECONDS * MS_PER_SECOND).milliseconds)
             process.refresh()
             process.alive().forEach { it.destroyForcibly() }
         }
@@ -334,8 +363,8 @@ public class DefaultServerEngine(
         }
         val port = processRunner as? ProcessCancellationPort
         port?.cancelProcess(runId, "SIGKILL")
-        val stopped = port != null && kotlinx.coroutines.withTimeoutOrNull(IDENTITY_STOP_WAIT_MS) {
-            while (port.getSurvivors(runId).isNotEmpty()) delay(IDENTITY_STOP_POLL_MS)
+        val stopped = port != null && withTimeoutOrNull(IDENTITY_STOP_WAIT_MS.milliseconds) {
+            while (port.getSurvivors(runId).isNotEmpty()) delay(IDENTITY_STOP_POLL_MS.milliseconds)
             true
         } == true
         val outcome = if (stopped) "the process was stopped" else "the process (pid $pid) could not be confirmed stopped"

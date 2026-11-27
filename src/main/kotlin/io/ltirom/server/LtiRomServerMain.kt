@@ -1,15 +1,17 @@
 package io.ltirom.server
 
-import io.ktor.serialization.kotlinx.json.*
-import io.ktor.server.application.*
-import io.ktor.server.cio.*
-import io.ktor.server.engine.*
-import io.ktor.server.plugins.contentnegotiation.*
-import io.ktor.server.plugins.cors.routing.*
-import io.ktor.server.websocket.*
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.server.application.install
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.plugins.cors.routing.CORS
+import io.ktor.server.websocket.WebSockets
+import io.ktor.server.websocket.pingPeriod
+import io.ktor.server.websocket.timeout
 import io.ltirom.server.core.LinuxProcessRunner
-import io.ltirom.server.engine.cancelWorkWithin
 import io.ltirom.server.core.LinuxToolResolver
+import io.ltirom.server.engine.cancelWorkWithin
 import io.ltirom.server.routing.ServerConfiguration
 import io.ltirom.server.routing.configureRoutes
 import kotlinx.serialization.json.Json
@@ -17,7 +19,7 @@ import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 
-public fun main(args: Array<String>) {
+fun main(args: Array<String>) {
     var port = 0
     var host = "0.0.0.0"
     var token: String? = null

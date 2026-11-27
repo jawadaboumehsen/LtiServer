@@ -1,39 +1,69 @@
 package io.ltirom.server.routing
 
-import io.ltirom.server.engine.cancelWorkAndWait
-import io.ktor.http.*
-import io.ktor.server.application.*
-import io.ktor.server.request.*
-import io.ktor.server.response.*
-import io.ktor.server.routing.*
-import io.ktor.server.websocket.*
-import io.ktor.websocket.*
-import io.ltirom.server.application.*
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.Application
+import io.ktor.server.application.createRouteScopedPlugin
+import io.ktor.server.application.install
+import io.ktor.server.request.header
+import io.ktor.server.request.httpMethod
+import io.ktor.server.request.path
+import io.ktor.server.request.receive
+import io.ktor.server.request.receiveChannel
+import io.ktor.server.request.uri
+import io.ktor.server.response.header
+import io.ktor.server.response.respond
+import io.ktor.server.response.respondFile
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.route
+import io.ktor.server.routing.routing
+import io.ktor.server.websocket.webSocket
+import io.ktor.utils.io.jvm.javaio.copyTo
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.Frame
+import io.ktor.websocket.close
+import io.ktor.websocket.readText
+import io.ltirom.server.application.CancelProcessUseCase
+import io.ltirom.server.application.ExecuteToolUseCase
+import io.ltirom.server.application.GetServerHealthUseCase
+import io.ltirom.server.application.StreamToolUseCase
+import io.ltirom.server.application.TranslatePathUseCase
 import io.ltirom.server.domain.ports.ProcessExecutionPort
 import io.ltirom.server.domain.ports.ToolResolverPort
-import io.ltirom.server.model.*
+import io.ltirom.server.engine.cancelWorkAndWait
+import io.ltirom.server.infra.resolveTraceId
+import io.ltirom.server.model.ActiveRuns
+import io.ltirom.server.model.BinaryTransferResponse
+import io.ltirom.server.model.PathTranslationRequest
+import io.ltirom.server.model.ProcessCancellationResponse
+import io.ltirom.server.model.RunStartOutcome
+import io.ltirom.server.model.SequencedStreamEvent
+import io.ltirom.server.model.ShutdownResponse
+import io.ltirom.server.model.StartRunRequest
+import io.ltirom.server.model.StreamEvent
+import io.ltirom.server.model.ToolExecutionRequest
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import io.ltirom.server.infra.resolveTraceId
-
-import io.ktor.utils.io.jvm.javaio.copyTo
+import kotlin.time.Duration.Companion.milliseconds
 
 
-public class ServerConfiguration(
-    public val authToken: String,
-    public val distroName: String,
-    public val engine: io.ltirom.server.engine.LtiRomServerEngine,
-    public val allowedBaseDirs: List<java.io.File>? = null,
-    public val heartbeatIntervalMs: Long = 15_000L,
-    public val exitOnShutdown: Boolean = true,
-    public val toolResolver: ToolResolverPort? = null,
-    public val watchdog: io.ltirom.server.engine.ClientWatchdog? = null
+class ServerConfiguration(
+    val authToken: String,
+    val distroName: String,
+    val engine: io.ltirom.server.engine.LtiRomServerEngine,
+    val allowedBaseDirs: List<java.io.File>? = null,
+    val heartbeatIntervalMs: Long = 15_000L,
+    val exitOnShutdown: Boolean = true,
+    val toolResolver: ToolResolverPort? = null,
+    val watchdog: io.ltirom.server.engine.ClientWatchdog? = null
 ) {
-    public constructor(
+    constructor(
         authToken: String,
         distroName: String,
         toolResolver: ToolResolverPort,
@@ -61,7 +91,7 @@ public class ServerConfiguration(
         watchdog = watchdog
     )
 
-    public constructor(
+    constructor(
         authToken: String,
         distroName: String,
         executeToolUseCase: ExecuteToolUseCase,
@@ -136,7 +166,7 @@ private fun resolveAllowedRoots(configuredDirs: List<java.io.File>?): List<java.
  * Adheres to Clean Architecture: routes act as pure adapters delegating
  * directly to the respective Application Use Cases.
  */
-public fun Application.configureRoutes(config: ServerConfiguration) {
+fun Application.configureRoutes(config: ServerConfiguration) {
     val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     val allowedRoots = resolveAllowedRoots(config.allowedBaseDirs)
 
@@ -230,7 +260,7 @@ public fun Application.configureRoutes(config: ServerConfiguration) {
 
                 val heartbeatJob = launch {
                     while (isActive) {
-                        delay(config.heartbeatIntervalMs)
+                        delay(config.heartbeatIntervalMs.milliseconds)
                         val heartbeat = SequencedStreamEvent(0L, StreamEvent.Heartbeat(System.currentTimeMillis()))
                         send(Frame.Text(json.encodeToString<SequencedStreamEvent>(heartbeat)))
                     }
@@ -420,9 +450,9 @@ public fun Application.configureRoutes(config: ServerConfiguration) {
                 }
                 call.respond(ShutdownResponse(status = "shutting down"))
                 if (config.exitOnShutdown) {
-                    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+                    @OptIn(DelicateCoroutinesApi::class)
                     GlobalScope.launch {
-                        delay(200)
+                        delay(200.milliseconds)
                         kotlin.system.exitProcess(0)
                     }
                 }

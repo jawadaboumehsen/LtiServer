@@ -167,7 +167,7 @@ class ForcedShutdownRouteTest {
         assertIs<RunStartOutcome.Created>(engine.startRun(request("after")), "admission recovers")
     }
 
-    // The client waits 5 s for a normal shutdown (DaemonHealthProber.SHUTDOWN_TIMEOUT_MS); the service must answer
+    // The client waits 5 s for a normal shutdown (DaemonHealthProbe.SHUTDOWN_TIMEOUT_MS); the service must answer
     // that request at once, because it never cancels or waits on the normal path.
     @Test
     fun `a normal shutdown with no work is answered at once`() = testApplication {

@@ -3,7 +3,7 @@ package io.ltirom.server.model
 import kotlinx.serialization.Serializable
 
 @Serializable
-public enum class RunStatusValue {
+enum class RunStatusValue {
     QUEUED,
     RUNNING,
     CANCELLING,
@@ -12,21 +12,21 @@ public enum class RunStatusValue {
     FAILED,
     INTERRUPTED;
 
-    public val isTerminal: Boolean
+    val isTerminal: Boolean
         get() = this == COMPLETED || this == FAILED || this == CANCELLED || this == INTERRUPTED
 
-    public val isActive: Boolean
+    val isActive: Boolean
         get() = !isTerminal
 }
 
 @Serializable
-public enum class RunPurpose {
+enum class RunPurpose {
     SETUP,
     WORKSPACE
 }
 
 @Serializable
-public data class StartRunRequest(
+data class StartRunRequest(
     val request: ToolExecutionRequest,
     val idempotencyKey: String,
     val workspaceLock: String? = null,
@@ -34,26 +34,26 @@ public data class StartRunRequest(
 )
 
 @Serializable
-public data class RunHandle(
+data class RunHandle(
     val runId: String,
     val status: RunStatusValue,
     val startedAtEpochMs: Long
 )
 
 @Serializable
-public data class RunConflict(
+data class RunConflict(
     val existingRunId: String,
     val message: String? = null
 )
 
 @Serializable
-public data class InvalidWorkingDirectory(
+data class InvalidWorkingDirectory(
     val path: String? = null,
     val reason: String = "working directory missing"
 )
 
 @Serializable
-public data class RunStatus(
+data class RunStatus(
     val runId: String,
     val status: RunStatusValue,
     val exitCode: Int? = null,
@@ -65,30 +65,30 @@ public data class RunStatus(
 )
 
 @Serializable
-public data class RunCancelResponse(
+data class RunCancelResponse(
     val accepted: Boolean,
     val status: RunStatusValue,
     val message: String? = null
 )
 
 @Serializable
-public data class ActiveRuns(
+data class ActiveRuns(
     val runIds: List<String>,
     val message: String? = null
 )
 
-public sealed interface RunStartOutcome {
-    public data class Created(val handle: RunHandle) : RunStartOutcome
-    public data class Existing(val handle: RunHandle) : RunStartOutcome
-    public data class Conflict(val conflict: RunConflict) : RunStartOutcome
-    public data class InvalidCwd(val error: InvalidWorkingDirectory) : RunStartOutcome
+sealed interface RunStartOutcome {
+    data class Created(val handle: RunHandle) : RunStartOutcome
+    data class Existing(val handle: RunHandle) : RunStartOutcome
+    data class Conflict(val conflict: RunConflict) : RunStartOutcome
+    data class InvalidCwd(val error: InvalidWorkingDirectory) : RunStartOutcome
 
     /** The service accepted a shutdown and no longer admits runs; start it again (or a newer one). */
-    public data object ShuttingDown : RunStartOutcome
+    data object ShuttingDown : RunStartOutcome
 }
 
 @Serializable
-public data class PersistedRunMetadata(
+data class PersistedRunMetadata(
     val runId: String,
     val request: StartRunRequest,
     val workingDirectory: String,

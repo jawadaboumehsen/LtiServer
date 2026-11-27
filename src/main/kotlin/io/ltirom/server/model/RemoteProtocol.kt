@@ -3,7 +3,7 @@ package io.ltirom.server.model
 import kotlinx.serialization.Serializable
 
 @Serializable
-public data class ToolExecutionRequest(
+data class ToolExecutionRequest(
     val toolId: String,
     val arguments: List<String>,
     val workingDirectory: String? = null,
@@ -16,7 +16,7 @@ public data class ToolExecutionRequest(
 )
 
 @Serializable
-public data class ToolExecutionResponse(
+data class ToolExecutionResponse(
     val exitCode: Int,
     val stdout: String,
     val stderr: String,
@@ -24,26 +24,26 @@ public data class ToolExecutionResponse(
 )
 
 @Serializable
-public sealed class StreamEvent {
+sealed class StreamEvent {
     @Serializable
-    public data class OutputChunk(val text: String, val isError: Boolean = false) : StreamEvent()
+    data class OutputChunk(val text: String, val isError: Boolean = false) : StreamEvent()
 
     @Serializable
-    public data class ProgressUpdate(val fraction: Float, val message: String? = null) : StreamEvent()
+    data class ProgressUpdate(val fraction: Float, val message: String? = null) : StreamEvent()
 
     @Serializable
-    public data class ExecutionFinished(
+    data class ExecutionFinished(
         val exitCode: Int,
         val durationMs: Long,
         val summary: String? = null
     ) : StreamEvent()
 
     @Serializable
-    public data class Heartbeat(val timestampEpochMs: Long) : StreamEvent()
+    data class Heartbeat(val timestampEpochMs: Long) : StreamEvent()
 }
 
 @Serializable
-public data class WslServerInfo(
+data class WslServerInfo(
     val status: String,
     val distro: String,
     val kernelRelease: String,
@@ -60,25 +60,25 @@ public data class WslServerInfo(
 
 
 @Serializable
-public data class PathTranslationRequest(
+data class PathTranslationRequest(
     val path: String,
     val direction: PathTranslationDirection
 )
 
 @Serializable
-public enum class PathTranslationDirection {
+enum class PathTranslationDirection {
     WINDOWS_TO_WSL,
     WSL_TO_WINDOWS
 }
 
 @Serializable
-public data class PathTranslationResponse(
+data class PathTranslationResponse(
     val originalPath: String,
     val translatedPath: String
 )
 
 @Serializable
-public data class ToolStatusInfo(
+data class ToolStatusInfo(
     val tool: String,
     val installed: Boolean,
     val path: String = "",
@@ -88,19 +88,19 @@ public data class ToolStatusInfo(
 )
 
 @Serializable
-public data class ShutdownResponse(
+data class ShutdownResponse(
     val status: String
 )
 
 @Serializable
-public data class BinaryTransferResponse(
+data class BinaryTransferResponse(
     val path: String,
     val bytesTransferred: Long,
     val durationMs: Long
 )
 
 @Serializable
-public data class ProcessCancellationResponse(
+data class ProcessCancellationResponse(
     val success: Boolean,
     val executionId: String,
     val message: String
@@ -110,7 +110,7 @@ public data class ProcessCancellationResponse(
  * Standardized RFC 7807 Problem Details representation for HTTP API error responses.
  */
 @Serializable
-public data class ProblemDetails(
+data class ProblemDetails(
     val type: String,
     val title: String,
     val status: Int,
@@ -121,7 +121,7 @@ public data class ProblemDetails(
 )
 
 @Serializable
-public enum class SessionStatus {
+enum class SessionStatus {
     RUNNING,
     COMPLETED,
     FAILED,
@@ -129,7 +129,7 @@ public enum class SessionStatus {
 }
 
 @Serializable
-public data class SessionSummary(
+data class SessionSummary(
     val sessionId: String,
     val toolId: String,
     val arguments: List<String>,
@@ -140,7 +140,7 @@ public data class SessionSummary(
 )
 
 @Serializable
-public data class SequencedStreamEvent(
+data class SequencedStreamEvent(
     val seq: Long,
     val event: StreamEvent
 )

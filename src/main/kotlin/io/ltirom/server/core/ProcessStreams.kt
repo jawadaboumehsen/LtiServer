@@ -38,7 +38,7 @@ internal inline fun java.io.Reader.forEachBoundedLine(maxLine: Int = MAX_LINE_CH
     while (true) {
         val count = read(chunk)
         if (count < 0) break
-        for (i in 0 until count) {
+        for (i in 0..<count) {
             val c = chunk[i]
             var emit = false
             when (c) {

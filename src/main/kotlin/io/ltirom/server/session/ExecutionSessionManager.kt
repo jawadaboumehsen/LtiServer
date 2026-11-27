@@ -1,11 +1,19 @@
 package io.ltirom.server.session
 
 import io.ltirom.server.infra.RunJournalStore
-import io.ltirom.server.model.*
+import io.ltirom.server.model.PersistedRunMetadata
+import io.ltirom.server.model.RunHandle
+import io.ltirom.server.model.RunStatus
+import io.ltirom.server.model.RunStatusValue
+import io.ltirom.server.model.SequencedStreamEvent
+import io.ltirom.server.model.SessionStatus
+import io.ltirom.server.model.SessionSummary
+import io.ltirom.server.model.StartRunRequest
+import io.ltirom.server.model.StreamEvent
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -13,10 +21,10 @@ import java.util.concurrent.ConcurrentHashMap
  * numbers are handed out and published under one lock: event N+1 can never become visible before event N, so a
  * reader that follows the numbers can never skip one.
  */
-public class CircularEventBuffer(
-    public val capacity: Int = 10_000,
+class CircularEventBuffer(
+    val capacity: Int = 10_000,
     initialSeq: Long = 0L,
-    public val maxBytes: Long = DEFAULT_MAX_BYTES,
+    val maxBytes: Long = DEFAULT_MAX_BYTES,
 ) {
     private class Entry(val event: SequencedStreamEvent, val bytes: Long)
 
@@ -25,7 +33,7 @@ public class CircularEventBuffer(
     private var totalBytes = 0L
 
     @Synchronized
-    public fun append(event: StreamEvent): SequencedStreamEvent {
+    fun append(event: StreamEvent): SequencedStreamEvent {
         val sequenced = SequencedStreamEvent(nextSeq++, event)
         val bytes = estimateBytes(event)
         entries.addLast(Entry(sequenced, bytes))
@@ -38,17 +46,17 @@ public class CircularEventBuffer(
     }
 
     @Synchronized
-    public fun replay(fromSeq: Long = 0L): List<SequencedStreamEvent> =
+    fun replay(fromSeq: Long = 0L): List<SequencedStreamEvent> =
         entries.filter { it.event.seq >= fromSeq }.map { it.event }
 
     @Synchronized
-    public fun floorSeq(): Long? = entries.peekFirst()?.event?.seq
+    fun floorSeq(): Long? = entries.peekFirst()?.event?.seq
 
     @Synchronized
-    public fun lastSeq(): Long? = entries.peekLast()?.event?.seq
+    fun lastSeq(): Long? = entries.peekLast()?.event?.seq
 
     @Synchronized
-    public fun retainedBytes(): Long = totalBytes
+    fun retainedBytes(): Long = totalBytes
 
     private fun estimateBytes(event: StreamEvent): Long = when (event) {
         is StreamEvent.OutputChunk -> event.text.length * BYTES_PER_CHAR + OVERHEAD_BYTES
@@ -56,8 +64,8 @@ public class CircularEventBuffer(
         else -> OVERHEAD_BYTES
     }
 
-    public companion object {
-        public const val DEFAULT_MAX_BYTES: Long = 64L * 1024 * 1024
+    companion object {
+        const val DEFAULT_MAX_BYTES: Long = 64L * 1024 * 1024
         private const val BYTES_PER_CHAR = 2L
         private const val OVERHEAD_BYTES = 64L
     }
@@ -66,33 +74,33 @@ public class CircularEventBuffer(
 /**
  * Headless background execution session preserving output streams across client reattachments.
  */
-public class ExecutionSession(
-    public val sessionId: String,
-    public val toolId: String,
-    public val arguments: List<String>,
-    public val startTimeEpochMs: Long = System.currentTimeMillis(),
+class ExecutionSession(
+    val sessionId: String,
+    val toolId: String,
+    val arguments: List<String>,
+    val startTimeEpochMs: Long = System.currentTimeMillis(),
     bufferCapacity: Int = 10_000,
     private val journalStore: RunJournalStore? = null,
     initialSeq: Long = 0L
 ) {
-    public val ringBuffer: CircularEventBuffer = CircularEventBuffer(bufferCapacity, initialSeq)
+    val ringBuffer: CircularEventBuffer = CircularEventBuffer(bufferCapacity, initialSeq)
     private val appendLock = Any()
     private val _status = MutableStateFlow(SessionStatus.RUNNING)
-    public val status = _status.asStateFlow()
+    val status = _status.asStateFlow()
 
-    public var exitCode: Int? = null
+    var exitCode: Int? = null
         private set
-    public var durationMs: Long? = null
+    var durationMs: Long? = null
         private set
 
     private val _liveEvents = kotlinx.coroutines.flow.MutableSharedFlow<SequencedStreamEvent>(extraBufferCapacity = 1000)
-    public val liveEvents: kotlinx.coroutines.flow.SharedFlow<SequencedStreamEvent> = _liveEvents.asSharedFlow()
+    val liveEvents: kotlinx.coroutines.flow.SharedFlow<SequencedStreamEvent> = _liveEvents.asSharedFlow()
 
     /**
      * Numbered, stored, journaled and announced as one step. Output, completion and cancellation arrive on
      * different threads; without this their events could be stored in a different order than they were numbered.
      */
-    public fun appendEvent(event: StreamEvent): SequencedStreamEvent = synchronized(appendLock) {
+    fun appendEvent(event: StreamEvent): SequencedStreamEvent = synchronized(appendLock) {
         if (event is StreamEvent.ExecutionFinished) {
             exitCode = event.exitCode
             durationMs = event.durationMs
@@ -111,11 +119,11 @@ public class ExecutionSession(
         sequenced
     }
 
-    public fun markCancelled() {
+    fun markCancelled() {
         _status.value = SessionStatus.CANCELLED
     }
 
-    public fun replay(fromSeq: Long = 0L): List<SequencedStreamEvent> {
+    fun replay(fromSeq: Long = 0L): List<SequencedStreamEvent> {
         val floor = ringBuffer.floorSeq()
         if (journalStore != null && (floor == null || fromSeq < floor)) {
             val stored = journalStore.replay(sessionId, fromSeq)
@@ -130,7 +138,7 @@ public class ExecutionSession(
      * resumes from what the buffer still holds and says where it skipped to, instead of being empty: an empty page
      * makes a reader wait for events - including the final one - that are already here.
      */
-    public fun replayPage(fromSeq: Long, journalOffset: Long = 0L, limit: Int = REPLAY_PAGE_EVENTS): ReplayPage {
+    fun replayPage(fromSeq: Long, journalOffset: Long = 0L, limit: Int = REPLAY_PAGE_EVENTS): ReplayPage {
         val floor = ringBuffer.floorSeq()
         if (journalStore != null && (floor == null || fromSeq < floor)) {
             val page = journalStore.readPage(sessionId, fromSeq, journalOffset, limit)
@@ -150,7 +158,7 @@ public class ExecutionSession(
     }
 
     /** All history from [fromSeq], read a page at a time: a long log is never held in memory whole. */
-    public fun replayFlow(fromSeq: Long): kotlinx.coroutines.flow.Flow<SequencedStreamEvent> =
+    fun replayFlow(fromSeq: Long): kotlinx.coroutines.flow.Flow<SequencedStreamEvent> =
         kotlinx.coroutines.flow.flow {
             var next = fromSeq
             var offset = 0L
@@ -168,7 +176,7 @@ public class ExecutionSession(
      * a time, from the buffer or the journal; the live flow only signals "something new". (Reading the events from
      * it lost them for a slow reader, and a lost ExecutionFinished left the client waiting for the time limit.)
      */
-    public fun attach(fromSeq: Long = 0L): kotlinx.coroutines.flow.Flow<SequencedStreamEvent> =
+    fun attach(fromSeq: Long = 0L): kotlinx.coroutines.flow.Flow<SequencedStreamEvent> =
         kotlinx.coroutines.flow.channelFlow {
             val wake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
             // Subscribed before the first read, so nothing appended after it goes unnoticed.
@@ -194,9 +202,9 @@ public class ExecutionSession(
             }
         }
 
-    public fun lastSeq(): Long? = ringBuffer.lastSeq() ?: journalStore?.loadRun(sessionId)?.lastSeq
+    fun lastSeq(): Long? = ringBuffer.lastSeq() ?: journalStore?.loadRun(sessionId)?.lastSeq
 
-    public fun toSummary(): SessionSummary = SessionSummary(
+    fun toSummary(): SessionSummary = SessionSummary(
         sessionId = sessionId,
         toolId = toolId,
         arguments = arguments,
@@ -210,9 +218,9 @@ public class ExecutionSession(
 /**
  * Central registry managing background execution sessions with replay and reattachment capabilities.
  */
-public class ExecutionSessionManager(
+class ExecutionSessionManager(
     private val defaultCapacity: Int = 10_000,
-    public val journalStore: RunJournalStore = RunJournalStore(),
+    val journalStore: RunJournalStore = RunJournalStore(),
     autoRehydrate: Boolean = false
 ) {
     private val sessions = ConcurrentHashMap<String, ExecutionSession>()
@@ -225,7 +233,7 @@ public class ExecutionSessionManager(
         }
     }
 
-    public fun rehydrate(): List<PersistedRunMetadata> {
+    fun rehydrate(): List<PersistedRunMetadata> {
         val persisted = journalStore.rehydrateRuns()
         for (meta in persisted) {
             runs[meta.runId] = restoredRun(meta)
@@ -261,7 +269,7 @@ public class ExecutionSessionManager(
         )
     }
 
-    public fun createSession(
+    fun createSession(
         toolId: String,
         arguments: List<String>,
         sessionId: String = java.util.UUID.randomUUID().toString().take(12),
@@ -280,31 +288,26 @@ public class ExecutionSessionManager(
         return session
     }
 
-    public fun getSession(sessionId: String): ExecutionSession? = sessions[sessionId] ?: runs[sessionId]?.session
+    fun getSession(sessionId: String): ExecutionSession? = sessions[sessionId] ?: runs[sessionId]?.session
 
-    public fun listSessions(): List<SessionSummary> = sessions.values.map { it.toSummary() }
+    fun listSessions(): List<SessionSummary> = sessions.values.map { it.toSummary() }
 
-    public fun cleanupOldSessions(maxAgeMs: Long = RETAIN_FINISHED_MS) {
-        evictExpiredSessions(cutoffMs = System.currentTimeMillis() - maxAgeMs)
-        journalStore.pruneOldRuns()
-    }
-
-    public fun findIdempotentRun(key: String, ttlMs: Long = IDEMPOTENCY_WINDOW_MS): RunHandle? {
+    fun findIdempotentRun(key: String, ttlMs: Long = IDEMPOTENCY_WINDOW_MS): RunHandle? {
         val entry = idempotencyMap[key] ?: return null
         val now = System.currentTimeMillis()
         return if (now - entry.second < ttlMs) entry.first else null
     }
 
-    public fun findConflictingRun(workspaceLock: String): ServerRun? =
+    fun findConflictingRun(workspaceLock: String): ServerRun? =
         runs.values.find { it.workspaceLock == workspaceLock && it.status.isActive }
 
-    public fun activeRuns(): List<ServerRun> = runs.values.filter { it.status.isActive }
+    fun activeRuns(): List<ServerRun> = runs.values.filter { it.status.isActive }
 
     /**
      * Saves the run, then makes it visible. If saving fails nothing is registered, so no queued run without a
      * worker is left behind to count as active work or to answer a retry with the same key.
      */
-    public fun registerRun(
+    fun registerRun(
         runId: String,
         request: StartRunRequest,
         idempotencyKey: String,
@@ -353,7 +356,7 @@ public class ExecutionSessionManager(
      * runs beyond the newest [MAX_RETAINED_RUNS] once they are [RETAIN_FINISHED_MS] old, standalone sessions of the
      * same age, and idempotency keys past their window. Active work is never touched; the journal on disk is.
      */
-    public fun pruneFinished(now: Long = System.currentTimeMillis()) {
+    fun pruneFinished(now: Long = System.currentTimeMillis()) {
         val finished = runs.values
             .filter { it.status.isTerminal }
             .sortedByDescending { it.endedAtEpochMs ?: it.startedAtEpochMs }
@@ -385,7 +388,7 @@ public class ExecutionSessionManager(
      * Saves which process the run is. Unlike a status update this must not fail quietly: a process whose identity
      * is not on disk cannot be found, adopted or stopped by a restarted service. Throws [java.io.IOException].
      */
-    public fun recordProcessIdentity(runId: String, pid: Long, startedAtEpochMs: Long?) {
+    fun recordProcessIdentity(runId: String, pid: Long, startedAtEpochMs: Long?) {
         val run = runs[runId] ?: return
         run.pid = pid
         journalStore.updateRunMetadata(runId) { current ->
@@ -393,7 +396,7 @@ public class ExecutionSessionManager(
         } ?: throw java.io.IOException("the record of run $runId is missing or unreadable")
     }
 
-    public fun updateRunStatus(
+    fun updateRunStatus(
         runId: String,
         status: RunStatusValue,
         exitCode: Int? = null,
@@ -433,32 +436,32 @@ public class ExecutionSessionManager(
      * that comes back for the output of an old build still gets it. Only finished runs are restored: one the
      * journal still shows as active but memory does not know belongs to a dead service.
      */
-    public fun getRun(runId: String): ServerRun? = runs[runId] ?: runId.takeIf { SAFE_RUN_ID.matches(it) }
+    fun getRun(runId: String): ServerRun? = runs[runId] ?: runId.takeIf { SAFE_RUN_ID.matches(it) }
         ?.let(journalStore::loadRun)
         ?.takeIf { it.status.isTerminal }
         ?.let(::restoredRun)
 
-    public fun listRuns(workspaceLock: String? = null): List<RunStatus> {
+    fun listRuns(workspaceLock: String? = null): List<RunStatus> {
         return runs.values
             .filter { workspaceLock == null || it.workspaceLock == workspaceLock }
             .map { it.toStatus() }
     }
 }
 
-public class ServerRun(
-    public val runId: String,
-    public val request: StartRunRequest,
-    public val idempotencyKey: String,
-    public val workspaceLock: String?,
-    @Volatile public var status: RunStatusValue = RunStatusValue.QUEUED,
-    public val startedAtEpochMs: Long = System.currentTimeMillis(),
-    @Volatile public var exitCode: Int? = null,
-    @Volatile public var pid: Long? = null,
-    @Volatile public var endedAtEpochMs: Long? = null,
-    public val session: ExecutionSession,
+class ServerRun(
+    val runId: String,
+    val request: StartRunRequest,
+    val idempotencyKey: String,
+    val workspaceLock: String?,
+    @Volatile var status: RunStatusValue = RunStatusValue.QUEUED,
+    val startedAtEpochMs: Long = System.currentTimeMillis(),
+    @Volatile var exitCode: Int? = null,
+    @Volatile var pid: Long? = null,
+    @Volatile var endedAtEpochMs: Long? = null,
+    val session: ExecutionSession,
     private val journalStore: RunJournalStore? = null
 ) {
-    public fun toStatus(): RunStatus = RunStatus(
+    fun toStatus(): RunStatus = RunStatus(
         runId = runId,
         status = status,
         exitCode = exitCode,
@@ -470,11 +473,11 @@ public class ServerRun(
 }
 
 /** A bounded piece of an event history, and where in the journal file the next piece starts. */
-public class ReplayPage(
-    public val events: List<SequencedStreamEvent>,
-    public val journalOffset: Long,
+class ReplayPage(
+    val events: List<SequencedStreamEvent>,
+    val journalOffset: Long,
     /** Set when the history before this sequence number is lost: the page continues from it. */
-    public val skippedToSeq: Long? = null
+    val skippedToSeq: Long? = null
 )
 
 private const val REPLAY_PAGE_EVENTS = 500

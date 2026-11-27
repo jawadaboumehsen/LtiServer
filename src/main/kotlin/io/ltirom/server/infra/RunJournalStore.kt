@@ -8,7 +8,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
-public class RunJournalStore(
+class RunJournalStore(
     private val baseDir: File = File(System.getenv("HOME") ?: System.getProperty("user.home"), ".ltirom/runs"),
     private val json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true },
     private val isPidAlive: (Long) -> Boolean = { pid ->
@@ -30,7 +30,7 @@ public class RunJournalStore(
 
     private fun getLock(runId: String): Any = runLocks.computeIfAbsent(runId) { Any() }
 
-    public fun getRunDir(runId: String): File {
+    fun getRunDir(runId: String): File {
         val dir = File(baseDir, runId)
         require(dir.canonicalFile.parentFile == baseDir.canonicalFile) { "Invalid run id '${runId.take(40)}'" }
         return dir
@@ -52,7 +52,7 @@ public class RunJournalStore(
         null
     }
 
-    public fun recordRun(metadata: PersistedRunMetadata) {
+    fun recordRun(metadata: PersistedRunMetadata) {
         synchronized(getLock(metadata.runId)) {
             val dir = getRunDir(metadata.runId)
             dir.mkdirs()
@@ -60,7 +60,7 @@ public class RunJournalStore(
         }
     }
 
-    public fun updateRunMetadata(runId: String, update: (PersistedRunMetadata) -> PersistedRunMetadata): PersistedRunMetadata? {
+    fun updateRunMetadata(runId: String, update: (PersistedRunMetadata) -> PersistedRunMetadata): PersistedRunMetadata? {
         return synchronized(getLock(runId)) {
             val current = loadRun(runId) ?: return@synchronized null
             val updated = update(current)
@@ -71,7 +71,7 @@ public class RunJournalStore(
         }
     }
 
-    public fun appendEvent(runId: String, event: SequencedStreamEvent) {
+    fun appendEvent(runId: String, event: SequencedStreamEvent) {
         synchronized(getLock(runId)) {
             val dir = getRunDir(runId)
             dir.mkdirs()
@@ -86,7 +86,7 @@ public class RunJournalStore(
         }
     }
 
-    public fun replay(runId: String, fromSeq: Long = 0L): List<SequencedStreamEvent> {
+    fun replay(runId: String, fromSeq: Long = 0L): List<SequencedStreamEvent> {
         val dir = getRunDir(runId)
         val eventsFile = File(dir, "events.jsonl")
         if (!eventsFile.exists()) return emptyList()
@@ -110,7 +110,7 @@ public class RunJournalStore(
      * just past the last line consumed, so the next call continues there instead of scanning the file again. A
      * trailing line that is not complete yet (being written) is left for the next call.
      */
-    public fun readPage(
+    fun readPage(
         runId: String,
         fromSeq: Long,
         startOffset: Long = 0L,
@@ -128,7 +128,7 @@ public class RunJournalStore(
             read@ while (events.size < limit) {
                 val count = input.read(chunk)
                 if (count < 0) break
-                for (i in 0 until count) {
+                for (i in 0..<count) {
                     if (chunk[i] != NEWLINE) {
                         line.write(chunk[i].toInt())
                         continue
@@ -145,14 +145,14 @@ public class RunJournalStore(
         return io.ltirom.server.session.ReplayPage(events, offset)
     }
 
-    public fun loadRun(runId: String): PersistedRunMetadata? {
+    fun loadRun(runId: String): PersistedRunMetadata? {
         val dir = getRunDir(runId)
         val runFile = File(dir, "run.json")
         if (!runFile.exists()) return null
         return readMetadata(runFile)
     }
 
-    public fun loadAllRuns(): List<PersistedRunMetadata> {
+    fun loadAllRuns(): List<PersistedRunMetadata> {
         if (!baseDir.exists() || !baseDir.isDirectory) return emptyList()
         val dirs = baseDir.listFiles { f -> f.isDirectory } ?: return emptyList()
         return dirs.mapNotNull { dir ->
@@ -166,7 +166,7 @@ public class RunJournalStore(
      * Any run recorded as QUEUED, RUNNING or CANCELLING whose PID is no longer alive is transitioned to
      * INTERRUPTED (a QUEUED run of a dead service would otherwise count as active forever).
      */
-    public fun rehydrateRuns(): List<PersistedRunMetadata> {
+    fun rehydrateRuns(): List<PersistedRunMetadata> {
         val runs = loadAllRuns()
         val rehydrated = mutableListOf<PersistedRunMetadata>()
         for (run in runs) {
@@ -190,7 +190,7 @@ public class RunJournalStore(
     /**
      * Prunes terminal runs older than 30 days.
      */
-    public fun pruneOldRuns(retentionMs: Long = 30L * 24 * 3600 * 1000L, now: Long = System.currentTimeMillis()): Int {
+    fun pruneOldRuns(retentionMs: Long = 30L * 24 * 3600 * 1000L, now: Long = System.currentTimeMillis()): Int {
         val runs = loadAllRuns()
         var pruned = 0
         val cutoff = now - retentionMs

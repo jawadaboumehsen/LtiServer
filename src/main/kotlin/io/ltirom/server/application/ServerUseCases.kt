@@ -4,7 +4,15 @@ import io.ltirom.server.domain.ports.ProcessCancellationPort
 import io.ltirom.server.domain.ports.ProcessExecutionPort
 import io.ltirom.server.domain.ports.ProcessOutputChunk
 import io.ltirom.server.domain.ports.ToolResolverPort
-import io.ltirom.server.model.*
+import io.ltirom.server.model.PathTranslationDirection
+import io.ltirom.server.model.PathTranslationRequest
+import io.ltirom.server.model.PathTranslationResponse
+import io.ltirom.server.model.StreamEvent
+import io.ltirom.server.model.ToolExecutionRequest
+import io.ltirom.server.model.ToolExecutionResponse
+import io.ltirom.server.model.ToolStatusInfo
+import io.ltirom.server.model.WslServerInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -26,11 +34,11 @@ internal fun validateToolAndWorkingDir(
 /**
  * Application Use Case: Orchestrates the lookup and execution of a tool command.
  */
-public class ExecuteToolUseCase(
+class ExecuteToolUseCase(
     private val resolver: ToolResolverPort,
     private val processRunner: ProcessExecutionPort
 ) {
-    public suspend fun execute(
+    suspend fun execute(
         request: ToolExecutionRequest,
         executionId: String? = null
     ): ToolExecutionResponse {
@@ -60,7 +68,7 @@ public class ExecuteToolUseCase(
                 stderr = result.stderr,
                 durationMs = result.durationMs
             )
-        } catch (ce: kotlinx.coroutines.CancellationException) {
+        } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
             ToolExecutionResponse(
@@ -76,11 +84,11 @@ public class ExecuteToolUseCase(
 /**
  * Application Use Case: Orchestrates real-time streaming of process output via reactive Flow.
  */
-public class StreamToolUseCase(
+class StreamToolUseCase(
     private val resolver: ToolResolverPort,
     private val processRunner: ProcessExecutionPort
 ) {
-    public suspend fun stream(
+    suspend fun stream(
         request: ToolExecutionRequest,
         executionId: String? = null,
         emitEvent: suspend (StreamEvent) -> Unit
@@ -110,7 +118,7 @@ public class StreamToolUseCase(
                     is ProcessOutputChunk.Exit -> emitEvent(StreamEvent.ExecutionFinished(exitCode = chunk.exitCode, durationMs = chunk.durationMs))
                 }
             }
-        } catch (ce: kotlinx.coroutines.CancellationException) {
+        } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
             emitEvent(StreamEvent.OutputChunk(e.message ?: "Execution failed", isError = true))
@@ -122,10 +130,10 @@ public class StreamToolUseCase(
 /**
  * Application Use Case: Cancels an active remote process by its execution ID.
  */
-public class CancelProcessUseCase(
+class CancelProcessUseCase(
     private val cancellationPort: ProcessCancellationPort
 ) {
-    public fun cancel(executionId: String, signal: String = "SIGTERM"): Boolean {
+    fun cancel(executionId: String, signal: String = "SIGTERM"): Boolean {
         return cancellationPort.cancelProcess(executionId, signal)
     }
 }
@@ -133,8 +141,8 @@ public class CancelProcessUseCase(
 /**
  * Application Use Case: Path translation via wslpath.
  */
-public class TranslatePathUseCase {
-    public suspend fun translate(request: PathTranslationRequest): PathTranslationResponse {
+class TranslatePathUseCase {
+    suspend fun translate(request: PathTranslationRequest): PathTranslationResponse {
         val flag = if (request.direction == PathTranslationDirection.WINDOWS_TO_WSL) "-u" else "-w"
         val translated = runCatching {
             withContext(Dispatchers.IO) {
@@ -152,12 +160,12 @@ public class TranslatePathUseCase {
 /**
  * Application Use Case: Gathers system health and lists available tools.
  */
-public class GetServerHealthUseCase(
-    public val resolver: ToolResolverPort,
+class GetServerHealthUseCase(
+    val resolver: ToolResolverPort,
     private val distroName: String,
     private val startTimeEpochMs: Long = System.currentTimeMillis()
 ) {
-    public fun getHealth(): WslServerInfo {
+    fun getHealth(): WslServerInfo {
         val uptime = System.currentTimeMillis() - startTimeEpochMs
         val kernel = System.getProperty("os.version") ?: "unknown"
         val arch = System.getProperty("os.arch") ?: "unknown"
@@ -185,11 +193,11 @@ public class GetServerHealthUseCase(
             ?.takeIf { it.isNotEmpty() }
     }
 
-    public fun listTools(): List<ToolStatusInfo> {
+    fun listTools(): List<ToolStatusInfo> {
         return resolver.listToolStatuses()
     }
 
-    public fun refreshTools(): List<ToolStatusInfo> {
+    fun refreshTools(): List<ToolStatusInfo> {
         (resolver as? io.ltirom.server.infra.DynamicToolRegistry)?.refresh()
         return listTools()
     }

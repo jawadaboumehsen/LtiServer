@@ -23,7 +23,7 @@ import java.util.UUID
  * "forbidden" must not have changed anything. The final name itself may be a symlink - the write replaces that
  * entry (see [writeReplacing]) and never follows it.
  */
-public fun planUpload(destination: File, allowedRoots: List<Path>): Path? {
+fun planUpload(destination: File, allowedRoots: List<Path>): Path? {
     val target = destination.toPath().toAbsolutePath().normalize()
     val fileName = target.fileName ?: return null
     val parent = target.parent ?: return null
@@ -47,7 +47,7 @@ public fun planUpload(destination: File, allowedRoots: List<Path>): Path? {
  * ancestor with a symlink after the plan cannot redirect any of them. (Directories that do not exist yet are created
  * by path - the JDK has no handle-relative mkdir - so a lost race can leave an empty directory behind, never a file.)
  */
-public suspend fun writeReplacing(target: Path, write: suspend (OutputStream) -> Long): Long {
+suspend fun writeReplacing(target: Path, write: suspend (OutputStream) -> Long): Long {
     val parent = target.parent
     Files.createDirectories(parent)
     Files.newDirectoryStream(parent).use { stream ->
